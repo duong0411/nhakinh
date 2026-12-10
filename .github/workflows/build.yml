@@ -1,0 +1,136 @@
+name: Build APK & IPA + Release
+
+on:
+  push:
+    branches: [main, 'feature/**', 'cursor/**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          # Pin khớp máy local / tránh Flutter stable mới gãy Firebase+AGP9
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+      - name: Trim Gradle RAM for CI runners
+        run: |
+          sed -i 's/-Xmx8G/-Xmx3G/' android/gradle.properties
+          sed -i 's/MaxMetaspaceSize=4G/MaxMetaspaceSize=1G/' android/gradle.properties
+          cat android/gradle.properties
+      - name: Ensure google-services.json present
+        run: |
+          test -f android/app/google-services.json
+          echo "google-services.json OK"
+          python3 -m json.tool android/app/google-services.json > /dev/null
+      - run: flutter pub get
+      - name: Build APK
+        run: |
+          set -o pipefail
+          flutter build apk --release --dart-define=FIREBASE_CONFIGURED=true 2>&1 | tee apk_build.log
+      - name: Annotate APK errors
+        if: failure()
+        run: |
+          echo '## Android APK build failed' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 150 apk_build.log >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # ::error:: hiện trên Annotations (xem được không cần login)
+          grep -E "FAILURE:|What went wrong|BUILD FAILED|error:|Error:|Exception:|A problem|Could not|Execution failed" apk_build.log \
+            | tail -n 40 \
+            | while IFS= read -r line; do echo "::error::$line"; done || true
+          tail -n 80 apk_build.log || true
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: nhakinh-apk
+          path: build/app/outputs/flutter-apk/*.apk
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: nhakinh-apk-build-log
+          path: apk_build.log
+          if-no-files-found: ignore
+      - name: Prepare release APK
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/nhakinh-${GITHUB_REF_NAME}.apk"
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk
+          generate_release_notes: true
+          name: ${{ github.ref_name }} — Nhà Kính
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          # Pin khớp job Android — tránh Flutter stable mới gãy iOS build
+          flutter-version: "3.47.9"
+          channel: stable
+          cache: true
+      - name: Install CocoaPods deps (face_ncnn + ncnn)
+        run: |
+          flutter pub get
+          flutter config --no-enable-swift-package-manager || true
+          cd ios
+          pod install --verbose
+      - run: flutter build ios --release --no-codesign
+      - name: Verify face_ncnn_init is linked
+        run: |
+          set -e
+          BIN="build/ios/iphoneos/Runner.app/Runner"
+          SIZE=$(wc -c < "$BIN")
+          echo "Binary size: $SIZE bytes"
+          nm -gU "$BIN" 2>/dev/null | grep face_ncnn || true
+          strings "$BIN" | grep face_ncnn_init | head -5 || true
+          if ! (nm -gU "$BIN" 2>/dev/null | grep -q 'face_ncnn_init' || strings "$BIN" | grep -q 'face_ncnn_init'); then
+            echo "ERROR: face_ncnn_init missing from Runner"
+            strings "$BIN" | grep -i face_ncnn | head -40 || true
+            exit 1
+          fi
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "ERROR: Runner too small ($SIZE) — ncnn likely not linked"
+            exit 1
+          fi
+          echo "OK: face_ncnn linked, size=$SIZE"
+      - name: Pack unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          # Branch names can contain '/' — sanitize for zip filename
+          SAFE_REF="$(echo "${GITHUB_REF_NAME:-unsigned}" | tr '/\\' '--')"
+          IPA="nhakinh-${SAFE_REF}-ios.ipa"
+          zip -r "$IPA" Payload
+          ls -lh "$IPA"
+          echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nhakinh-ipa-unsigned
+          path: nhakinh-*-ios.ipa
+      - name: Attach IPA to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: nhakinh-*-ios.ipa
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
