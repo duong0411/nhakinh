@@ -1,5 +1,5 @@
 /*
- * NhaKinh ESP32 — Nhà kính (quạt hút, đèn, bơm, còi, cửa nhận diện mặt)
+ * NhaKinh ESP32 v2 — Phòng ngủ + Phòng khách/Bếp + Sân vườn
  * OLED SSD1306 0.96" + AUTO/MANUAL + Cửa servo + Cảnh báo cháy
  *
  * ── PINOUT (ESP32 DevKit — tránh strapping GPIO2/5/12/15) ──────────────
@@ -7,7 +7,7 @@
  *  DHT11 (phòng ngủ) ............. GPIO14            (giữ như code cũ)
  *  MQ5 gas AO (khách + bếp) ...... GPIO34 (ADC1)     đã phân áp 2×10k, tối đa 3.3V
  *  MQ135 CO2 AO (phòng ngủ) ...... GPIO35 (ADC1)     đã phân áp 2×10k, tối đa 3.3V, MỚI
- *  Độ ẩm đất DO (sân vườn) ....... GPIO32            chỉ ON/OFF, MỚI
+ *  Độ ẩm đất AO (sân vườn) ....... GPIO32 (ADC1)     analog, theo ngưỡng App, MỚI
  *  Cảm biến lửa DO ............... GPIO4             MỚI (mức LOW = có lửa)
  *  LDR DO (phòng khách) .......... GPIO33            (giữ như code cũ)
  *  Còi phòng khách ............... GPIO25            (giữ như code cũ)
@@ -20,16 +20,20 @@
  *  Lưu ý: chỉ dùng ADC1 (GPIO32..39) cho analog vì ADC2 không đọc được khi bật WiFi.
  *
  * ── HOẠT ĐỘNG ───────────────────────────────────────────────────────────
- *  AUTO  : MQ5 > ngưỡng → bật quạt hút | MQ135 > ngưỡng → còi phòng ngủ kêu
+ *  AUTO  : MQ5 > ngưỡng → bật quạt hút + CẢ 2 CÒI kêu | MQ135 > ngưỡng → còi phòng ngủ kêu
  *          LDR tối → bật đèn, sáng → tắt | Đất khô → bật bơm, đất ẩm → tắt bơm
  *  MANUAL: bật/tắt tay từng thiết bị (quạt hút, đèn, bơm, 2 còi) và chỉnh góc
  *          servo từ App, cảm biến không ghi đè.
+ *  MQ    : MQ5 và MQ135 cần làm nóng → trong MQ_WARMUP_MS (60s) đầu sau khi cấp
+ *          điện chỉ đọc và hiển thị, KHÔNG báo gas/CO2, không bật quạt hút/còi.
+ *  Còi   : 2 còi dùng mạch kích NPN → mức LOW = KÊU, HIGH = TẮT.
  *  LỬA   : có lửa → CẢ 2 CÒI kêu cùng lúc, ở CẢ AUTO và MANUAL (an toàn cháy
  *          được ưu tiên cao nhất). Hết lửa 3 giây → còi trở về trạng thái cũ.
  *  Cửa   : chỉ mở/đóng theo lệnh App (topic door / face) như code cũ.
- *  WiFi  : giống code cũ (chưa có WiFi / không vào được mạng / mất mạng 3 lần
- *          → phát WiFi "NhaKinh", vào 192.168.4.1). Chỉ thay "reset 2 lần"
- *          bằng: giữ nút BOOT 5 giây (sau khi mạch đã chạy) → xoá WiFi đã lưu
+ *  WiFi  : chưa lưu WiFi nào → phát WiFi "NhaKinh" ngay. Mất WiFi / không tìm
+ *          thấy / không vào được WiFi đã lưu → thử kết nối lại trong 30 giây, vẫn
+ *          không được thì phát WiFi "NhaKinh" (vào 192.168.4.1 để cài).
+ *          Giữ nút BOOT 5 giây (sau khi mạch đã chạy) → xoá WiFi đã lưu
  *          và phát WiFi cấu hình. Không giữ BOOT lúc bấm EN/cắm điện (vào chế độ nạp code).
  *
  * ── MQTT (tên topic giống code cũ, thêm thiết bị mới theo cùng kiểu) ──────
@@ -72,7 +76,7 @@ using MqttClient512 = arduino::mqtt::PubSubClient<512>;
 #define PIN_DHT       14   // DHT11 phòng ngủ
 #define PIN_GAS       34   // MQ5 chân AO (ADC1) — phòng khách + bếp
 #define PIN_CO2       35   // MQ135 chân AO (ADC1) — phòng ngủ
-#define PIN_SOIL      32   // cảm biến độ ẩm đất chân DO (chỉ ON/OFF)
+#define PIN_SOIL      32   // cảm biến độ ẩm đất chân AO (ADC1, analog)
 #define PIN_FLAME      4   // cảm biến lửa chân DO
 #define PIN_LDR       33   // quang trở chân DO
 #define PIN_BUZZER1   25   // còi phòng khách
@@ -88,17 +92,22 @@ using MqttClient512 = arduino::mqtt::PubSubClient<512>;
 #define RELAY_OFF    LOW
 #define FLAME_ACTIVE LOW   // đa số module lửa: DO = LOW khi thấy lửa. Ngược thì đổi HIGH.
 #define LDR_DARK     HIGH  // giữ như code cũ: DO = HIGH khi tối
-/** Đất: module độ ẩm đất (có biến trở chỉnh ngưỡng) cho DO = HIGH khi ĐẤT KHÔ,
- *  LOW khi đất ẩm. Nếu module của bạn ngược thì đổi thành LOW.
- *  Ngưỡng khô/ẩm chỉnh bằng biến trở xanh trên module, không cài từ App. */
-#define SOIL_DRY     HIGH
+// Còi kích qua transistor NPN: chân ESP32 xuống LOW thì còi KÊU, HIGH thì TẮT.
+// Nếu sau này đổi sang còi kích mức HIGH thì chỉ cần đảo 2 dòng này.
+#define BUZZER_ON    LOW
+#define BUZZER_OFF   HIGH
+/** Đất (analog): module độ ẩm đất thường cho giá trị CAO khi ĐẤT KHÔ.
+ *  Giá trị >= ngưỡng App (soilThreshold) → đất khô → bật bơm.
+ *  Nếu module của bạn ngược (khô = thấp) thì đổi thành 1. */
+#define SOIL_INVERT  0
 
 #define OLED_ADDR    0x3C   // thường 0x3C; một số module 0x3D
 #define SCREEN_W     128
 #define SCREEN_H     64
 #define OLED_RESET   -1
-/** 2 = xoay 180° nếu màn hình bị ngược. Đổi 0/1/3 nếu cần. */
-#define OLED_ROTATION 2
+/** Xoay nội dung OLED: 0 = bình thường, 2 = xoay 180°.
+ *  Đã đổi 2 → 0 (11/12) vì màn trên mô hình gắn ngược. Ngược lại thì đổi về 2. */
+#define OLED_ROTATION 0
 
 #define AP_SSID      "NhaKinh"
 #define AP_PASSWORD  ""
@@ -133,7 +142,7 @@ const byte DNS_PORT = 53;
 #define EEPROM_SIZE  512
 #define MAX_WIFI     5
 #define RULES_EEPROM_ADDR 400
-#define RULES_MAGIC  0xB3   // đổi so với bản cũ (0xA8) vì struct AutoRules đã đổi
+#define RULES_MAGIC  0xB4   // đổi mã này → lần nạp đầu nạp lại cài đặt mặc định (mode AUTO)
 
 struct WifiEntry { char ssid[32]; char pass[32]; };
 WifiEntry wifiList[MAX_WIFI];
@@ -147,6 +156,7 @@ struct AutoRules {
   uint8_t  darkLightOn;    // 1: AUTO bật đèn khi tối
   uint16_t gasThreshold;   // MQ5, thang 0..1023 → bật quạt hút
   uint16_t co2Threshold;   // MQ135, thang 0..1023 → còi phòng ngủ
+  uint16_t soilThreshold;  // độ khô đất, thang 0..1023 → bật bơm
   uint8_t  doorHoldSec;    // mở cửa bằng lệnh OPEN giữ bao nhiêu giây rồi đóng
 };
 
@@ -155,7 +165,8 @@ AutoRules rules;
 #define TELEMETRY_MS    5000
 #define SENSOR_FAST_MS   400
 #define HEARTBEAT_MS   30000
-#define RECONNECT_MS   10000
+#define RECONNECT_MS   10000   // mất WiFi: cứ 10s thử vào lại 1 lần
+#define WIFI_FAIL_PORTAL_MS 30000UL  // thử 30s không được → phát WiFi "NhaKinh"
 #define OLED_MS          400
 #define DOOR_OPEN_ANGLE   90
 #define DOOR_CLOSE_ANGLE   0
@@ -166,8 +177,12 @@ AutoRules rules;
 // không bật/tắt liên tục khi giá trị dao động sát ngưỡng.
 #define GAS_HYST         30
 #define CO2_HYST         30
+#define SOIL_HYST        60
 #define FLAME_HOLD_MS  3000    // hết thấy lửa 3s mới tắt còi
 #define BOOT_HOLD_MS   5000    // giữ BOOT 5s
+// Thời gian làm nóng MQ5/MQ135 sau khi cấp điện. Datasheet khuyên càng lâu càng
+// chính xác; mô hình dùng 60s. Muốn lâu hơn thì tăng (vd 180000 = 3 phút).
+#define MQ_WARMUP_MS  60000UL
 
 Servo servoDoor;
 WebServer webServer(80);
@@ -190,6 +205,7 @@ bool buzzer2Out = false;
 bool isGasAlert = false;
 bool isCo2Alert = false;
 bool isSoilDry = false;
+int lastSoilRaw = 0;
 bool isFlame = false;
 bool isDark = false;
 bool doorAutoClose = false;
@@ -212,7 +228,8 @@ unsigned long lastFastRead = 0;
 unsigned long lastHeartbeat = 0;
 unsigned long lastReconnect = 0;
 unsigned long lastOled = 0;
-int wifiRetries = 0;
+int wifiTryIdx = 0;
+unsigned long wifiLostSince = 0;   // lúc bắt đầu mất WiFi (0 = đang có WiFi)
 
 void saveRules();
 void loadRules();
@@ -291,6 +308,10 @@ int readMqScaled(uint8_t pin, bool* looksDigital) {
   return (int)(sum / n);
 }
 
+/** MQ đã làm nóng đủ chưa (tính từ lúc cấp điện). */
+bool mqReady() { return millis() >= MQ_WARMUP_MS; }
+int mqWarmupLeftSec() { return mqReady() ? 0 : (int)((MQ_WARMUP_MS - millis()) / 1000UL) + 1; }
+
 /** Vùng trễ dùng chung: đang báo thì chỉ tắt khi < ngưỡng - hyst. */
 bool thresholdWithHyst(bool current, int value, int threshold, int hyst) {
   int offLevel = threshold - hyst;
@@ -301,9 +322,9 @@ bool thresholdWithHyst(bool current, int value, int threshold, int hyst) {
 // ─── Còi (còi chip active: chỉ HIGH/LOW, không tone()) ───────
 /** Bíp ngắn xác nhận trên còi phòng khách, xong trả còi về trạng thái đang có. */
 void beep(uint16_t ms = 80) {
-  digitalWrite(PIN_BUZZER1, HIGH);
+  digitalWrite(PIN_BUZZER1, BUZZER_ON);
   delay(ms);
-  digitalWrite(PIN_BUZZER1, buzzer1Out ? HIGH : LOW);
+  digitalWrite(PIN_BUZZER1, buzzer1Out ? BUZZER_ON : BUZZER_OFF);
 }
 
 /**
@@ -313,8 +334,8 @@ void beep(uint16_t ms = 80) {
 void updateBuzzers() {
   bool b1 = isFlame || buzzer1Want;
   bool b2 = isFlame || buzzer2Want;
-  digitalWrite(PIN_BUZZER1, b1 ? HIGH : LOW);
-  digitalWrite(PIN_BUZZER2, b2 ? HIGH : LOW);
+  digitalWrite(PIN_BUZZER1, b1 ? BUZZER_ON : BUZZER_OFF);
+  digitalWrite(PIN_BUZZER2, b2 ? BUZZER_ON : BUZZER_OFF);
   if (b1 != buzzer1Out || b2 != buzzer2Out) {
     buzzer1Out = b1;
     buzzer2Out = b2;
@@ -325,10 +346,11 @@ void updateBuzzers() {
 // ─── Rules (EEPROM) ──────────────────────────────────────────
 void defaultRules() {
   rules.magic = RULES_MAGIC;
-  rules.mode = MODE_MANUAL;
+  rules.mode = MODE_AUTO;      // mặc định AUTO khi vừa nạp code
   rules.darkLightOn = 1;
-  rules.gasThreshold = 512;
-  rules.co2Threshold = 512;
+  rules.gasThreshold = 200;    // ngưỡng gas mặc định (thang 0..1023)
+  rules.co2Threshold = 50;     // ngưỡng CO2 mặc định (thang 0..1023)
+  rules.soilThreshold = 600;   // ngưỡng đất khô mặc định (thang 0..1023)
   rules.doorHoldSec = 5;
 }
 
@@ -350,6 +372,7 @@ void loadRules() {
   }
   if (rules.gasThreshold > ADC_MAX) rules.gasThreshold = ADC_MAX;
   if (rules.co2Threshold > ADC_MAX) rules.co2Threshold = ADC_MAX;
+  if (rules.soilThreshold > ADC_MAX) rules.soilThreshold = ADC_MAX;
   if (rules.doorHoldSec < 1 || rules.doorHoldSec > 60) rules.doorHoldSec = 5;
 }
 
@@ -453,7 +476,7 @@ void oledDrawHome() {
   drawRoundBadge(0, 38, 32, 12, "QUAT", relay1State == "ON");
   drawRoundBadge(34, 38, 26, 12, "DEN", relay2State == "ON");
   drawRoundBadge(62, 38, 26, 12, "BOM", relay3State == "ON");
-  const char* alert = isGasAlert ? "GAS!" : (isCo2Alert ? "CO2!" : "OK");
+  const char* alert = !mqReady() ? "NONG" : (isGasAlert ? "GAS!" : (isCo2Alert ? "CO2!" : "OK"));
   drawRoundBadge(90, 38, 36, 12, alert, isGasAlert || isCo2Alert);
 
   // Footer
@@ -487,9 +510,10 @@ void oledDrawRules() {
   display.setCursor(4, 28);
   display.printf("CO2 %4d >%d", lastCo2Raw, rules.co2Threshold);
   display.setCursor(4, 39);
-  display.printf("Dat: %s", isSoilDry ? "KHO (bom)" : "AM");
+  display.printf("Dat %4d >%d %s", lastSoilRaw, rules.soilThreshold, isSoilDry ? "KHO" : "AM");
   display.setCursor(4, 50);
-  display.printf("Den:%s Cua giu %ds", rules.darkLightOn ? "TOI" : "OFF", (int)rules.doorHoldSec);
+  if (!mqReady()) display.printf("MQ dang nong %ds", mqWarmupLeftSec());
+  else display.printf("Den:%s Cua giu %ds", rules.darkLightOn ? "TOI" : "OFF", (int)rules.doorHoldSec);
 }
 
 void forceOledRulesPage(unsigned long holdMs = 8000) {
@@ -599,6 +623,7 @@ bool connectBestWifi() {
     WiFi.scanDelete();
   }
   if (bestIdx < 0) bestIdx = wifiCount - 1;
+  wifiTryIdx = bestIdx;
 
   WiFi.begin(wifiList[bestIdx].ssid, wifiList[bestIdx].pass);
   for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; i++) {
@@ -610,6 +635,19 @@ bool connectBestWifi() {
     return true;
   }
   return false;
+}
+
+/**
+ * Thử vào lại WiFi đã lưu mà KHÔNG đứng chờ, để cảm biến, còi báo cháy và
+ * nút BOOT vẫn chạy trong lúc mất mạng. Mỗi lần gọi thử 1 mạng, lần sau thử mạng kế.
+ */
+void wifiReconnectStep() {
+  if (wifiCount == 0) return;
+  if (wifiTryIdx >= wifiCount) wifiTryIdx = 0;
+  Serial.printf("WiFi thu lai: %s\n", wifiList[wifiTryIdx].ssid);
+  WiFi.disconnect();
+  WiFi.begin(wifiList[wifiTryIdx].ssid, wifiList[wifiTryIdx].pass);
+  wifiTryIdx = (wifiTryIdx + 1) % wifiCount;
 }
 
 // ─── AUTO logic ──────────────────────────────────────────────
@@ -638,9 +676,10 @@ void applyAutoLogic() {
     pubRelay3();
   }
 
-  // Còi phòng ngủ theo CO2 MQ135; còi phòng khách chỉ kêu khi có lửa
-  buzzer2Want = isCo2Alert;
-  buzzer1Want = false;
+  // Gas MQ5 vượt ngưỡng → CẢ 2 còi kêu. CO2 MQ135 vượt ngưỡng → còi phòng ngủ kêu.
+  // (Có lửa thì 2 còi kêu ở mọi chế độ — xử lý trong updateBuzzers.)
+  buzzer1Want = isGasAlert;
+  buzzer2Want = isGasAlert || isCo2Alert;
 }
 
 // ─── MQTT publish ────────────────────────────────────────────
@@ -697,6 +736,7 @@ void pubRules() {
   j += "\"darkLightOn\":" + String(rules.darkLightOn ? 1 : 0) + ",";
   j += "\"gasThreshold\":" + String(rules.gasThreshold) + ",";
   j += "\"co2Threshold\":" + String(rules.co2Threshold) + ",";
+  j += "\"soilThreshold\":" + String(rules.soilThreshold) + ",";
   j += "\"doorHoldSec\":" + String(rules.doorHoldSec) + ",";
   j += "\"gasScaleMax\":" + String(ADC_MAX);
   j += "}";
@@ -711,6 +751,7 @@ void pubVitals() {
   j += "\"gasDigital\":" + String(gasLooksDigital ? 1 : 0) + ",";
   j += "\"co2\":" + String(lastCo2Raw) + ",";
   j += "\"co2Alert\":" + String(isCo2Alert ? 1 : 0) + ",";
+  j += "\"soil\":" + String(lastSoilRaw) + ",";
   j += "\"soilDry\":" + String(isSoilDry ? 1 : 0) + ",";
   j += "\"flame\":" + String(isFlame ? 1 : 0) + ",";
   j += "\"dark\":" + String(isDark ? 1 : 0) + ",";
@@ -720,6 +761,7 @@ void pubVitals() {
   j += "\"buzzerLiving\":\"" + String(buzzer1Out ? "ON" : "OFF") + "\",";
   j += "\"buzzerBedroom\":\"" + String(buzzer2Out ? "ON" : "OFF") + "\",";
   j += "\"door\":" + String(doorAngle) + ",";
+  j += "\"mqReady\":" + String(mqReady() ? 1 : 0) + ",";
   j += "\"mode\":\"" + String(rules.mode == MODE_AUTO ? "AUTO" : "MANUAL") + "\"";
   j += "}";
   mqttPub(DEV_VITALS, j);
@@ -783,9 +825,8 @@ void handleModePayload(String cmd) {
 /**
  * JSON ngưỡng từ App (gửi key nào đổi key đó), ví dụ:
  * {"mode":"AUTO","darkLightOn":1,"gasThreshold":500,"co2Threshold":450,
- *  "doorHoldSec":5}
- * Ngưỡng gas/CO2 theo thang 0..1023 (0 = 0V, 1023 = 3.3V ở chân ESP32), giống code cũ.
- * Độ ẩm đất không có ngưỡng trên App (chỉnh biến trở trên module).
+ *  "soilThreshold":600,"doorHoldSec":5}
+ * Ngưỡng gas/CO2/đất theo thang 0..1023 (0 = 0V, 1023 = 3.3V ở chân ESP32).
  */
 void handleRulesPayload(String cmd) {
   cmd.trim();
@@ -809,6 +850,7 @@ void handleRulesPayload(String cmd) {
   if (jsonHasKey(cmd, "darkLightOn")) rules.darkLightOn = jsonInt(cmd, "darkLightOn", rules.darkLightOn) ? 1 : 0;
   if (jsonHasKey(cmd, "gasThreshold"))  rules.gasThreshold  = clampAdc(jsonInt(cmd, "gasThreshold", rules.gasThreshold));
   if (jsonHasKey(cmd, "co2Threshold"))  rules.co2Threshold  = clampAdc(jsonInt(cmd, "co2Threshold", rules.co2Threshold));
+  if (jsonHasKey(cmd, "soilThreshold")) rules.soilThreshold = clampAdc(jsonInt(cmd, "soilThreshold", rules.soilThreshold));
   if (jsonHasKey(cmd, "doorHoldSec")) {
     int s = jsonInt(cmd, "doorHoldSec", rules.doorHoldSec);
     if (s < 1) s = 1;
@@ -825,8 +867,8 @@ void handleRulesPayload(String cmd) {
   updateBuzzers();
   forceOledRulesPage(12000);
   beep(30);
-  Serial.printf("Rules OK gas=%u co2=%u hold=%us mode=%s\n",
-                rules.gasThreshold, rules.co2Threshold,
+  Serial.printf("Rules OK gas=%u co2=%u soil=%u hold=%us mode=%s\n",
+                rules.gasThreshold, rules.co2Threshold, rules.soilThreshold,
                 (unsigned)rules.doorHoldSec,
                 rules.mode == MODE_AUTO ? "AUTO" : "MANUAL");
 }
@@ -1083,8 +1125,9 @@ void checkBootButton(unsigned long now) {
 }
 
 void setup() {
-  pinMode(PIN_BUZZER1, OUTPUT); digitalWrite(PIN_BUZZER1, LOW);
-  pinMode(PIN_BUZZER2, OUTPUT); digitalWrite(PIN_BUZZER2, LOW);
+  // Đặt mức TẮT (HIGH) trước rồi mới bật OUTPUT để còi không kêu lúc khởi động
+  digitalWrite(PIN_BUZZER1, BUZZER_OFF); pinMode(PIN_BUZZER1, OUTPUT); digitalWrite(PIN_BUZZER1, BUZZER_OFF);
+  digitalWrite(PIN_BUZZER2, BUZZER_OFF); pinMode(PIN_BUZZER2, OUTPUT); digitalWrite(PIN_BUZZER2, BUZZER_OFF);
 
   Serial.begin(115200);
   delay(200);
@@ -1102,7 +1145,6 @@ void setup() {
   pinMode(PIN_RELAY3, OUTPUT); setRelay(PIN_RELAY3, false);
   pinMode(PIN_LDR, INPUT_PULLUP);
   pinMode(PIN_FLAME, INPUT_PULLUP);
-  pinMode(PIN_SOIL, INPUT_PULLUP);
   pinMode(PIN_BOOT, INPUT_PULLUP);
 
   dht.begin();
@@ -1112,7 +1154,7 @@ void setup() {
   // Test 2 còi lúc boot (giống code cũ: 2 tiếng ngắn)
   beep(120);
   delay(80);
-  digitalWrite(PIN_BUZZER2, HIGH); delay(120); digitalWrite(PIN_BUZZER2, LOW);
+  digitalWrite(PIN_BUZZER2, BUZZER_ON); delay(120); digitalWrite(PIN_BUZZER2, BUZZER_OFF);
 
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
@@ -1125,10 +1167,17 @@ void setup() {
   wsClient.setExtraHeaders("Sec-WebSocket-Protocol: mqtt");
   mqttClient.begin(wsClient);
 
-  // WiFi giống code cũ (đã bỏ phần double reset)
+  // WiFi: chưa lưu mạng nào → phát WiFi cấu hình ngay.
+  // Có mạng đã lưu → thử kết nối; không được thì loop() thử tiếp, đủ 30s mới phát WiFi.
   loadWifiList();
-  if (!(wifiCount > 0 && connectBestWifi())) startPortal();
-  else oledDraw();
+  if (wifiCount == 0) {
+    startPortal();
+  } else {
+    wifiLostSince = millis();          // bắt đầu tính 30 giây từ lúc thử lần đầu
+    if (connectBestWifi()) wifiLostSince = 0;
+    lastReconnect = millis();
+    oledDraw();
+  }
 }
 
 void loop() {
@@ -1142,15 +1191,21 @@ void loop() {
     dnsServer.processNextRequest();
     webServer.handleClient();
   } else if (WiFi.status() != WL_CONNECTED) {
-    // Giống code cũ: thử lại mỗi 10s, hỏng 3 lần liên tiếp → phát WiFi cấu hình
-    if (now - lastReconnect >= RECONNECT_MS) {
+    // Mất WiFi / không tìm thấy / không vào được: thử lại mỗi 10s,
+    // tính từ lúc mất mạng đủ 30s vẫn không được → phát WiFi "NhaKinh".
+    if (wifiLostSince == 0) {
+      wifiLostSince = now;
+      Serial.println(F("Mat WiFi, thu ket noi lai trong 30s"));
+    }
+    if (now - wifiLostSince >= WIFI_FAIL_PORTAL_MS) {
+      Serial.println(F("30s khong vao duoc WiFi -> phat WiFi NhaKinh"));
+      startPortal();
+    } else if (now - lastReconnect >= RECONNECT_MS) {
       lastReconnect = now;
-      if (connectBestWifi()) wifiRetries = 0;
-      else if (++wifiRetries >= 3) { startPortal(); wifiRetries = 0; }
-      now = millis();
+      wifiReconnectStep();
     }
   } else {
-    wifiRetries = 0;
+    wifiLostSince = 0;
     wsClient.loop();
     mqttClient.update();
     if (!mqttClient.isConnected() && now - lastReconnect >= 5000) {
@@ -1186,8 +1241,16 @@ void loop() {
   if (now - lastFastRead >= SENSOR_FAST_MS) {
     lastFastRead = now;
 
+    static bool mqReadyLogged = false;
+    if (!mqReadyLogged && mqReady()) {
+      mqReadyLogged = true;
+      Serial.println(F("MQ5/MQ135 da lam nong xong, bat dau bao gas/CO2"));
+      pubVitals();
+    }
+
     lastGasRaw = readMqScaled(PIN_GAS, &gasLooksDigital);
-    bool gas = thresholdWithHyst(isGasAlert, lastGasRaw, rules.gasThreshold, GAS_HYST);
+    // Đang làm nóng MQ → chưa tin giá trị, không báo động
+    bool gas = mqReady() && thresholdWithHyst(isGasAlert, lastGasRaw, rules.gasThreshold, GAS_HYST);
     if (gas != isGasAlert) {
       isGasAlert = gas;
       pubGas();
@@ -1196,7 +1259,7 @@ void loop() {
     }
 
     lastCo2Raw = readMqScaled(PIN_CO2, nullptr);
-    bool co2 = thresholdWithHyst(isCo2Alert, lastCo2Raw, rules.co2Threshold, CO2_HYST);
+    bool co2 = mqReady() && thresholdWithHyst(isCo2Alert, lastCo2Raw, rules.co2Threshold, CO2_HYST);
     if (co2 != isCo2Alert) {
       isCo2Alert = co2;
       pubCo2();
@@ -1204,13 +1267,16 @@ void loop() {
       Serial.printf("CO2=%d adc=%d thr=%d\n", isCo2Alert, lastCo2Raw, rules.co2Threshold);
     }
 
-    // Độ ẩm đất: chỉ ON/OFF từ chân DO (giống cách đọc LDR)
-    bool dry = (digitalRead(PIN_SOIL) == SOIL_DRY);
+    // Độ ẩm đất analog: >= ngưỡng App → đất khô (có vùng trễ SOIL_HYST)
+    int soil = readMqScaled(PIN_SOIL, nullptr);   // cùng cách đọc ADC 0..1023
+    if (SOIL_INVERT) soil = ADC_MAX - soil;      // quy về: số càng lớn = càng khô
+    lastSoilRaw = soil;
+    bool dry = thresholdWithHyst(isSoilDry, lastSoilRaw, rules.soilThreshold, SOIL_HYST);
     if (dry != isSoilDry) {
       isSoilDry = dry;
       pubSoil();
       pubVitals();
-      Serial.printf("DAT KHO=%d\n", isSoilDry);
+      Serial.printf("DAT KHO=%d adc=%d thr=%d\n", isSoilDry, lastSoilRaw, rules.soilThreshold);
     }
 
     bool dark = (digitalRead(PIN_LDR) == LDR_DARK);
@@ -1222,8 +1288,8 @@ void loop() {
     static unsigned long lastLog = 0;
     if (millis() - lastLog > 2000) {
       lastLog = millis();
-      Serial.printf("Gas=%d CO2=%d DatKho=%d Lua=%d Toi=%d\n",
-                    lastGasRaw, lastCo2Raw, isSoilDry, isFlame, isDark);
+      Serial.printf("Gas=%d CO2=%d Dat=%d Lua=%d Toi=%d\n",
+                    lastGasRaw, lastCo2Raw, lastSoilRaw, isFlame, isDark);
     }
 
     applyAutoLogic();
