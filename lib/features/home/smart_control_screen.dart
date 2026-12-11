@@ -27,6 +27,7 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
   late bool _darkLight;
   late double _gasThreshold;
   late double _co2Threshold;
+  late double _soilThreshold;
   late double _doorHoldSec;
 
   @override
@@ -36,6 +37,7 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
     _darkLight = true;
     _gasThreshold = 512;
     _co2Threshold = 512;
+    _soilThreshold = 600;
     _doorHoldSec = 5;
     GasAlert.instance.requestPermission();
     _boot();
@@ -109,6 +111,7 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
         _darkLight = v.darkLightOn;
         _gasThreshold = v.gasThreshold.toDouble();
         _co2Threshold = v.co2Threshold.toDouble();
+        _soilThreshold = v.soilThreshold.toDouble();
         _doorHoldSec = v.doorHoldSec.toDouble();
       });
     }
@@ -243,9 +246,11 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
                           darkLight: _darkLight,
                           gasThreshold: _gasThreshold,
                           co2Threshold: _co2Threshold,
+                          soilThreshold: _soilThreshold,
                           doorHoldSec: _doorHoldSec,
                           liveGas: v.gas,
                           liveCo2: v.co2,
+                          liveSoil: v.soil,
                           onDark: (x) => setState(() {
                             _editingRules = true;
                             _darkLight = x;
@@ -258,6 +263,10 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
                             _editingRules = true;
                             _co2Threshold = x;
                           }),
+                          onSoil: (x) => setState(() {
+                            _editingRules = true;
+                            _soilThreshold = x;
+                          }),
                           onHold: (x) => setState(() {
                             _editingRules = true;
                             _doorHoldSec = x;
@@ -267,6 +276,7 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
                               darkLightOn: _darkLight,
                               gasThreshold: _gasThreshold.round(),
                               co2Threshold: _co2Threshold.round(),
+                              soilThreshold: _soilThreshold.round(),
                               doorHoldSec: _doorHoldSec.round(),
                             );
                             if (!mounted) return;
@@ -433,7 +443,7 @@ class _Vitals extends StatelessWidget {
               _Metric(
                 icon: Icons.grass_rounded,
                 label: 'Đất',
-                value: v.soilDry ? 'Khô' : 'Ẩm',
+                value: v.soilDry ? 'Khô ${v.soil}' : 'Ẩm ${v.soil}',
                 warn: v.soilDry,
               ),
               _Metric(
@@ -783,12 +793,15 @@ class _Rules extends StatelessWidget {
     required this.darkLight,
     required this.gasThreshold,
     required this.co2Threshold,
+    required this.soilThreshold,
     required this.doorHoldSec,
     required this.liveGas,
     required this.liveCo2,
+    required this.liveSoil,
     required this.onDark,
     required this.onGas,
     required this.onCo2,
+    required this.onSoil,
     required this.onHold,
     required this.onSave,
   });
@@ -796,12 +809,15 @@ class _Rules extends StatelessWidget {
   final bool darkLight;
   final double gasThreshold;
   final double co2Threshold;
+  final double soilThreshold;
   final double doorHoldSec;
   final int liveGas;
   final int liveCo2;
+  final int liveSoil;
   final ValueChanged<bool> onDark;
   final ValueChanged<double> onGas;
   final ValueChanged<double> onCo2;
+  final ValueChanged<double> onSoil;
   final ValueChanged<double> onHold;
   final VoidCallback onSave;
 
@@ -813,7 +829,7 @@ class _Rules extends StatelessWidget {
         Text('Ngưỡng AUTO', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 6),
         Text(
-          'Thang 0–1023. Đất khô/ẩm chỉnh bằng biến trở trên module, không gửi từ app.',
+          'Thang 0–1023. Đất: số càng cao càng khô — ≥ ngưỡng thì bật bơm. Chỉ gửi xuống ESP32 khi bấm Lưu.',
           style: Theme.of(context)
               .textTheme
               .bodySmall
@@ -847,6 +863,18 @@ class _Rules extends StatelessWidget {
                 value: co2Threshold.clamp(0, 1023),
                 activeColor: AppColors.amber,
                 onChanged: onCo2,
+              ),
+              Text(
+                'Đất khô bật bơm khi ≥ ${soilThreshold.toStringAsFixed(0)} (đo: $liveSoil)',
+                style: Theme.of(context).textTheme.bodyLarge,
+              ),
+              Slider(
+                min: 0,
+                max: 1023,
+                divisions: 1023,
+                value: soilThreshold.clamp(0, 1023),
+                activeColor: AppColors.sage,
+                onChanged: onSoil,
               ),
               Text(
                 'Mở cửa bằng mặt / OPEN giữ ${doorHoldSec.toStringAsFixed(0)} giây',

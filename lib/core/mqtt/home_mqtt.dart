@@ -16,6 +16,7 @@ class HomeVitals {
   bool gasAlert = false;
   int co2 = 0;
   bool co2Alert = false;
+  int soil = 0;
   bool soilDry = false;
   bool flame = false;
   bool dark = false;
@@ -30,6 +31,7 @@ class HomeVitals {
   bool darkLightOn = true;
   int gasThreshold = 512;
   int co2Threshold = 512;
+  int soilThreshold = 600;
   int doorHoldSec = 5;
 
   bool get doorOpen => door > 10;
@@ -114,6 +116,7 @@ class HomeMqtt extends ChangeNotifier {
         vitals.gasAlert = (j['gasAlert'] ?? 0) == 1;
         vitals.co2 = (j['co2'] as num?)?.toInt() ?? vitals.co2;
         vitals.co2Alert = (j['co2Alert'] ?? 0) == 1;
+        vitals.soil = (j['soil'] as num?)?.toInt() ?? vitals.soil;
         vitals.soilDry = (j['soilDry'] ?? 0) == 1;
         vitals.flame = (j['flame'] ?? 0) == 1;
         vitals.dark = (j['dark'] ?? 0) == 1;
@@ -137,7 +140,8 @@ class HomeMqtt extends ChangeNotifier {
         final j = jsonDecode(payload) as Map<String, dynamic>;
         if (j.containsKey('ack') &&
             !j.containsKey('gasThreshold') &&
-            !j.containsKey('co2Threshold')) {
+            !j.containsKey('co2Threshold') &&
+            !j.containsKey('soilThreshold')) {
           return;
         }
         vitals.mode = '${j['mode'] ?? vitals.mode}';
@@ -146,6 +150,8 @@ class HomeMqtt extends ChangeNotifier {
             (j['gasThreshold'] as num?)?.toInt() ?? vitals.gasThreshold;
         vitals.co2Threshold =
             (j['co2Threshold'] as num?)?.toInt() ?? vitals.co2Threshold;
+        vitals.soilThreshold =
+            (j['soilThreshold'] as num?)?.toInt() ?? vitals.soilThreshold;
         vitals.doorHoldSec =
             (j['doorHoldSec'] as num?)?.toInt() ?? vitals.doorHoldSec;
       } else if (topic.contains('_mode/')) {
@@ -278,18 +284,22 @@ class HomeMqtt extends ChangeNotifier {
     required bool darkLightOn,
     required int gasThreshold,
     required int co2Threshold,
+    required int soilThreshold,
     required int doorHoldSec,
   }) async {
     vitals.darkLightOn = darkLightOn;
     vitals.gasThreshold = gasThreshold.clamp(0, AppConfig.adcMax);
     vitals.co2Threshold = co2Threshold.clamp(0, AppConfig.adcMax);
+    vitals.soilThreshold = soilThreshold.clamp(0, AppConfig.adcMax);
     vitals.doorHoldSec = doorHoldSec.clamp(1, 60);
     notifyListeners();
+    // Chỉ đẩy ngưỡng khi user bấm Save — không auto-push mặc định lúc connect.
     final body = jsonEncode({
       'mode': vitals.mode,
       'darkLightOn': darkLightOn ? 1 : 0,
       'gasThreshold': vitals.gasThreshold,
       'co2Threshold': vitals.co2Threshold,
+      'soilThreshold': vitals.soilThreshold,
       'doorHoldSec': vitals.doorHoldSec,
     });
     await _pub(AppConfig.cmndRules, body);
