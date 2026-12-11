@@ -1,0 +1,18 @@
+{
+  "name": "xiaozhi-mcp-nhakinh",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Xiaozhi MCP endpoint → MQTT Nhà kính ESP32 (quạt hút, đèn, bơm, còi, cửa, gas/CO2/đất/lửa)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "mqtt": "^5.10.3",
+    "ws": "^8.18.0"
+  }
+}

@@ -35,6 +35,19 @@ flutter run
 
 Đăng ký khuôn mặt trong app, rồi dùng **Mở cửa bằng mặt**. Ngưỡng khớp mặc định `0.45`.
 
+## Xiaozhi MCP (giọng nói)
+
+Bridge Docker: `server/xiaozhi_mcp_bridge` — Xiaozhi gọi tool → MQTT điều khiển ESP32.
+
+```bat
+cd server\xiaozhi_mcp_bridge
+copy .env.example .env
+REM dán XIAOZHI_URL (token riêng agent nhà kính) vào .env
+docker compose up -d --build
+```
+
+Health: http://localhost:8792/health — xem README trong thư mục bridge.
+
 ## GitHub Actions
 
 Workflow `.github/workflows/build.yml` chạy khi push `main` hoặc tag `v*`:
