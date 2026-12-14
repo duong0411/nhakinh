@@ -191,7 +191,6 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
 
       final id = await _api.identify(
         embedding: r.emb!,
-        threshold: AppConfig.matchThreshold,
         topK: 3,
       );
       if (!mounted) return;
@@ -419,7 +418,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(
-                      '$_gallerySize TV',
+                      '$_gallerySize mặt',
                       style:
                           const TextStyle(color: Colors.white70, fontSize: 12),
                     ),

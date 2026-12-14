@@ -16,9 +16,6 @@ typedef _DetectNative = Int32 Function(Pointer<Uint8>, Int32, Int32,
 typedef _DetectDart = int Function(Pointer<Uint8>, int, int, Pointer<Float>,
     Pointer<Float>, Pointer<Float>);
 
-typedef _CosNative = Float Function(Pointer<Float>, Pointer<Float>, Int32);
-typedef _CosDart = double Function(Pointer<Float>, Pointer<Float>, int);
-
 typedef _ReleaseNative = Void Function();
 typedef _ReleaseDart = void Function();
 
@@ -34,7 +31,6 @@ class FaceNcnn {
   DynamicLibrary? _lib;
   _InitDart? _init;
   _DetectDart? _detect;
-  _CosDart? _cosine;
   _ReleaseDart? _release;
   bool ready = false;
 
@@ -52,7 +48,6 @@ class FaceNcnn {
       _init = _lib!.lookupFunction<_InitNative, _InitDart>('face_ncnn_init');
       _detect = _lib!
           .lookupFunction<_DetectNative, _DetectDart>('face_ncnn_detect_embed');
-      _cosine = _lib!.lookupFunction<_CosNative, _CosDart>('face_ncnn_cosine');
       _release =
           _lib!.lookupFunction<_ReleaseNative, _ReleaseDart>('face_ncnn_release');
     } catch (e) {
@@ -117,7 +112,7 @@ class FaceNcnn {
     return out.path;
   }
 
-  /// RGBA8888 frame → largest face box + 128-d embedding.
+  /// Detect + embedding trên máy. Cosine so khớp chạy trên server.
   ({FaceBox? box, Float32List? emb, int count}) infer(
       Uint8List rgba, int width, int height) {
     if (!ready || _detect == null) {
@@ -139,20 +134,6 @@ class FaceNcnn {
       calloc.free(box);
       calloc.free(emb);
       calloc.free(score);
-    }
-  }
-
-  double cosine(Float32List a, Float32List b) {
-    if (!ready || _cosine == null) return 0;
-    final pa = calloc<Float>(a.length);
-    final pb = calloc<Float>(b.length);
-    try {
-      pa.asTypedList(a.length).setAll(0, a);
-      pb.asTypedList(b.length).setAll(0, b);
-      return _cosine!(pa, pb, a.length);
-    } finally {
-      calloc.free(pa);
-      calloc.free(pb);
     }
   }
 

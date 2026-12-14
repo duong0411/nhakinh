@@ -209,6 +209,13 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
     }
   }
 
+  String _faceSubtitle(Map<String, dynamic> p) {
+    final samples = '${p['sampleCount']} ảnh mẫu';
+    final owner = '${p['ownerName'] ?? ''}'.trim();
+    if (owner.isEmpty) return samples;
+    return '$samples · $owner';
+  }
+
   Future<void> _delete(String personId) async {
     await _api.remove(personId);
     if (_lastPersonId == personId) _lastPersonId = null;
@@ -448,13 +455,13 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
               ),
               const SizedBox(height: 20),
               Text(
-                'Trong nhà (${_people.length})',
+                'Đồng bộ từ server (${_people.length})',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
               if (_people.isEmpty)
                 Text(
-                  'Chưa có ai — đăng ký người đầu tiên.',
+                  'Server chưa có khuôn mặt. Đăng ký người đầu tiên.',
                   style: TextStyle(color: AppColors.inkSoft),
                 ),
               ..._people.map(
@@ -468,7 +475,16 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       onTap: () {
+                        final mine = p['mine'] != false;
+                        final owner = '${p['ownerName'] ?? ''}'.trim();
                         setState(() {
+                          if (!mine) {
+                            _lastPersonId = null;
+                            _status = owner.isEmpty
+                                ? '${p['name']} đã đồng bộ từ server'
+                                : '${p['name']} thuộc tài khoản $owner';
+                            return;
+                          }
                           _lastPersonId = '${p['personId']}';
                           _nameCtrl.text = '${p['name']}';
                           _status =
@@ -489,11 +505,13 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                         ),
                       ),
                       title: Text('${p['name']}'),
-                      subtitle: Text('${p['sampleCount']} ảnh mẫu'),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () => _delete('${p['personId']}'),
-                      ),
+                      subtitle: Text(_faceSubtitle(p)),
+                      trailing: p['mine'] == false
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded),
+                              onPressed: () => _delete('${p['personId']}'),
+                            ),
                     ),
                   ),
                 ),

@@ -82,7 +82,6 @@ class AppConfig {
   static String get teleHumi => 'tele/${chipId}_humi_living_room/status';
   static String get teleOnline => 'tele/$chipId/status';
 
-  static const double matchThreshold = 0.45;
   static const int doorCooldownMs = 5000;
   static const int adcMax = 1023;
 }
