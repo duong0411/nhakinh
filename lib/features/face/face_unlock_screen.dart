@@ -28,9 +28,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   final _mqtt = DoorMqtt();
   String _status = 'Đang chuẩn bị...';
   String? _lastName;
-  double _lastScore = 0;
   bool _matched = false;
-  int _gallerySize = 0;
   bool _syncing = false;
   bool _emptyGallery = false;
   bool _camFailed = false;
@@ -50,7 +48,6 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
     try {
       await FaceNcnn.instance.ensureLoaded();
       final list = await _api.list();
-      _gallerySize = list.length;
       if (list.isEmpty) {
         if (!mounted) return;
         setState(() {
@@ -194,28 +191,16 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       if (!mounted) return;
 
       final accepted = id['accepted'] as Map<String, dynamic>?;
-      _gallerySize = (id['gallerySize'] as num?)?.toInt() ?? _gallerySize;
 
       setState(() {
         if (accepted != null) {
           _matched = true;
           _lastName = '${accepted['name']}';
-          _lastScore = (accepted['score'] as num).toDouble();
           _status = 'Xin chào $_lastName';
         } else {
           _matched = false;
           _lastName = null;
-          final hits = (id['hits'] as List?) ?? [];
-          if (hits.isNotEmpty) {
-            final best = hits.first as Map<String, dynamic>;
-            _lastScore = (best['score'] as num).toDouble();
-            final thr = (id['threshold'] as num?)?.toDouble();
-            _status = thr == null
-                ? 'Chưa khớp · gần nhất ${_lastScore.toStringAsFixed(2)}'
-                : 'Chưa khớp · ${_lastScore.toStringAsFixed(2)} < ngưỡng ${thr.toStringAsFixed(2)}';
-          } else {
-            _status = 'Đang nhận diện...';
-          }
+          _status = 'Chưa khớp';
         }
       });
 
@@ -241,16 +226,10 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
     if (_syncing) return;
     setState(() => _syncing = true);
     try {
-      final synced = await _api.sync();
+      await _api.sync();
       if (!mounted) return;
-      setState(() => _gallerySize = synced.people.length);
-      final thr = synced.threshold.toStringAsFixed(2);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Đã đồng bộ ${synced.people.length} người · ngưỡng $thr',
-          ),
-        ),
+        const SnackBar(content: Text('Đã đồng bộ')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -357,7 +336,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
                 const SizedBox(height: 10),
                 Text(
                   _authExpired
-                      ? 'MongoDB gallery vẫn bình thường. Token JWT hết hạn (mặc định 7 ngày).\nHãy đăng nhập lại để tiếp tục nhận diện.'
+                      ? 'Hãy đăng nhập lại để tiếp tục nhận diện.'
                       : _emptyGallery
                           ? 'Thêm khuôn mặt trước, rồi quay lại để mở cửa.'
                           : _status,
@@ -447,20 +426,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
                             ),
                           )
                         : const Icon(Icons.sync_rounded, color: Colors.white),
-                    tooltip: 'Đồng bộ người dùng',
-                  ),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.black45,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      '$_gallerySize mặt',
-                      style:
-                          const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
+                    tooltip: 'Đồng bộ',
                   ),
                 ],
               ),
@@ -498,14 +464,6 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (_matched) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Độ khớp ${_lastScore.toStringAsFixed(2)} · cửa đang mở',
-                      style:
-                          const TextStyle(color: Colors.white70, fontSize: 13),
-                    ),
-                  ],
                 ],
               ),
             ),

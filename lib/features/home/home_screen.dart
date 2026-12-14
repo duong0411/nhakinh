@@ -49,7 +49,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Đã lưu Chip ID ${AppConfig.chipId} (MongoDB + máy này)',
+              'Đã lưu Chip ID ${AppConfig.chipId}',
             ),
           ),
         );
