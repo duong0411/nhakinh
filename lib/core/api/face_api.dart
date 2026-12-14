@@ -7,6 +7,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import 'api_errors.dart';
 
+/// Danh sách mặt kéo từ server kèm ngưỡng cosine đang lưu trong DB.
+class FaceGallerySync {
+  FaceGallerySync({required this.people, required this.threshold});
+  final List<Map<String, dynamic>> people;
+  final double threshold;
+}
+
 /// Face gallery 1:N trên MongoDB Docker — gọi qua API public HTTPS.
 class FaceApi {
   static const _tokenKey = 'auth_token';
@@ -45,15 +52,22 @@ class FaceApi {
     throw Exception(msg);
   }
 
-  Future<List<Map<String, dynamic>>> list() async {
+  Future<FaceGallerySync> sync() async {
     final res = await http.get(_u('/api/faces'), headers: await _headers());
     final body = jsonDecode(res.body) as Map<String, dynamic>;
     if (res.statusCode != 200 || body['success'] != true) {
       _throwApi(res, body, 'List faces failed');
     }
-    return (body['data'] as List)
+    final people = (body['data'] as List)
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList();
+    final threshold = (body['threshold'] as num?)?.toDouble() ?? 0.35;
+    return FaceGallerySync(people: people, threshold: threshold);
+  }
+
+  Future<List<Map<String, dynamic>>> list() async {
+    final synced = await sync();
+    return synced.people;
   }
 
   Future<Map<String, dynamic>> register({
@@ -99,14 +113,12 @@ class FaceApi {
   /// Gửi embedding lên server. Cosine so khớp chạy trên server, không so trên máy.
   Future<Map<String, dynamic>> identify({
     required Float32List embedding,
-    int topK = 5,
   }) async {
     final res = await http.post(
       _u('/api/faces/identify'),
       headers: await _headers(),
       body: jsonEncode({
         'embedding': embedding.toList(),
-        'topK': topK,
       }),
     );
     final body = jsonDecode(res.body) as Map<String, dynamic>;
