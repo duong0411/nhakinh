@@ -23,6 +23,8 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   final _picker = ImagePicker();
   final _nameCtrl = TextEditingController();
   final List<Map<String, dynamic>> _people = [];
+  double? _threshold;
+  bool _syncing = false;
 
   Uint8List? _preview;
   double? _faceScore;
@@ -54,13 +56,32 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   }
 
   Future<void> _reloadList() async {
-    final list = await _api.list();
+    final synced = await _api.sync();
     if (!mounted) return;
     setState(() {
+      _threshold = synced.threshold;
       _people
         ..clear()
-        ..addAll(list);
+        ..addAll(synced.people);
     });
+  }
+
+  Future<void> _syncPeople() async {
+    if (_syncing) return;
+    setState(() => _syncing = true);
+    try {
+      await _reloadList();
+      if (!mounted) return;
+      final n = _people.length;
+      final thr = _threshold?.toStringAsFixed(2) ?? '—';
+      _toast('Đã đồng bộ $n người · ngưỡng $thr');
+      setState(() => _status = 'Đã đồng bộ $n người từ server · ngưỡng cosine $thr');
+    } catch (e) {
+      final msg = '$e'.replaceFirst('Exception: ', '');
+      if (mounted) _toast(msg);
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
   }
 
   Future<void> _pick(ImageSource source) async {
@@ -454,9 +475,26 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-              Text(
-                'Đồng bộ từ server (${_people.length})',
-                style: Theme.of(context).textTheme.titleMedium,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Đồng bộ từ server (${_people.length})',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: (_ready && !_syncing) ? _syncPeople : null,
+                    icon: _syncing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.sync_rounded),
+                    label: const Text('Đồng bộ'),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               if (_people.isEmpty)

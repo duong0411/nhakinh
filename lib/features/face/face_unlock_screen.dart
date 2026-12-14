@@ -31,6 +31,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   double _lastScore = 0;
   bool _matched = false;
   int _gallerySize = 0;
+  bool _syncing = false;
   bool _emptyGallery = false;
   bool _camFailed = false;
   bool _authExpired = false;
@@ -189,10 +190,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
         return;
       }
 
-      final id = await _api.identify(
-        embedding: r.emb!,
-        topK: 3,
-      );
+      final id = await _api.identify(embedding: r.emb!);
       if (!mounted) return;
 
       final accepted = id['accepted'] as Map<String, dynamic>?;
@@ -211,8 +209,10 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
           if (hits.isNotEmpty) {
             final best = hits.first as Map<String, dynamic>;
             _lastScore = (best['score'] as num).toDouble();
-            _status =
-                'Chưa khớp · gần nhất ${_lastScore.toStringAsFixed(2)}';
+            final thr = (id['threshold'] as num?)?.toDouble();
+            _status = thr == null
+                ? 'Chưa khớp · gần nhất ${_lastScore.toStringAsFixed(2)}'
+                : 'Chưa khớp · ${_lastScore.toStringAsFixed(2)} < ngưỡng ${thr.toStringAsFixed(2)}';
           } else {
             _status = 'Đang nhận diện...';
           }
@@ -234,6 +234,31 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _status = 'Lỗi: $e');
+    }
+  }
+
+  Future<void> _syncGallery() async {
+    if (_syncing) return;
+    setState(() => _syncing = true);
+    try {
+      final synced = await _api.sync();
+      if (!mounted) return;
+      setState(() => _gallerySize = synced.people.length);
+      final thr = synced.threshold.toStringAsFixed(2);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã đồng bộ ${synced.people.length} người · ngưỡng $thr',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không đồng bộ được: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _syncing = false);
     }
   }
 
@@ -409,6 +434,20 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
                             color: Colors.white,
                           ),
                     ),
+                  ),
+                  IconButton(
+                    onPressed: _syncing ? null : _syncGallery,
+                    icon: _syncing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.sync_rounded, color: Colors.white),
+                    tooltip: 'Đồng bộ người dùng',
                   ),
                   Container(
                     padding:
