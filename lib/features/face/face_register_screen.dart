@@ -22,8 +22,6 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   final _api = FaceApi();
   final _picker = ImagePicker();
   final _nameCtrl = TextEditingController();
-  final List<Map<String, dynamic>> _people = [];
-  double? _threshold;
   bool _syncing = false;
 
   Uint8List? _preview;
@@ -56,14 +54,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   }
 
   Future<void> _reloadList() async {
-    final synced = await _api.sync();
-    if (!mounted) return;
-    setState(() {
-      _threshold = synced.threshold;
-      _people
-        ..clear()
-        ..addAll(synced.people);
-    });
+    await _api.sync();
   }
 
   Future<void> _syncPeople() async {
@@ -72,10 +63,8 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
     try {
       await _reloadList();
       if (!mounted) return;
-      final n = _people.length;
-      final thr = _threshold?.toStringAsFixed(2) ?? '—';
-      _toast('Đã đồng bộ $n người · ngưỡng $thr');
-      setState(() => _status = 'Đã đồng bộ $n người từ server · ngưỡng cosine $thr');
+      _toast('Đã đồng bộ');
+      setState(() => _status = 'Đã đồng bộ');
     } catch (e) {
       final msg = '$e'.replaceFirst('Exception: ', '');
       if (mounted) _toast(msg);
@@ -120,7 +109,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       setState(() {
         _faceScore = r.score;
         _status =
-            'Đã thấy mặt · độ tin cậy ${r.score.toStringAsFixed(2)} — có thể Đăng ký';
+            'Đã thấy mặt — có thể Đăng ký';
         _detecting = false;
       });
     } catch (e) {
@@ -184,8 +173,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       _lastPersonId = '${data['personId']}';
       await _reloadList();
       if (!mounted) return;
-      setState(() => _status =
-          'Đã thêm ${data['name']} · ${data['sampleCount']} ảnh mẫu');
+      setState(() => _status = 'Đã đăng ký ${data['name']}');
       _toast('Đã đăng ký ${data['name']}');
     } catch (e) {
       final msg =
@@ -218,7 +206,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
           await _api.addSample(personId: _lastPersonId!, embedding: emb);
       await _reloadList();
       if (!mounted) return;
-      setState(() => _status = 'Đã thêm mẫu · tổng ${data['sampleCount']} ảnh');
+      setState(() => _status = 'Đã thêm ảnh mẫu');
       _toast('Đã thêm ảnh mẫu');
     } catch (e) {
       final msg =
@@ -228,20 +216,6 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  String _faceSubtitle(Map<String, dynamic> p) {
-    final samples = '${p['sampleCount']} ảnh mẫu';
-    final owner = '${p['ownerName'] ?? ''}'.trim();
-    if (owner.isEmpty) return samples;
-    return '$samples · $owner';
-  }
-
-  Future<void> _delete(String personId) async {
-    await _api.remove(personId);
-    if (_lastPersonId == personId) _lastPersonId = null;
-    await _reloadList();
-    setState(() => _status = 'Đã xoá thành viên');
   }
 
   @override
@@ -272,14 +246,6 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
-                  if (_ready)
-                    Text(
-                      '${_people.length} TV',
-                      style: TextStyle(
-                        color: AppColors.inkSoft,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -475,83 +441,18 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Đồng bộ từ server (${_people.length})',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: (_ready && !_syncing) ? _syncPeople : null,
-                    icon: _syncing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync_rounded),
-                    label: const Text('Đồng bộ'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (_people.isEmpty)
-                Text(
-                  'Server chưa có khuôn mặt. Đăng ký người đầu tiên.',
-                  style: TextStyle(color: AppColors.inkSoft),
-                ),
-              ..._people.map(
-                (p) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: SoftPanel(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 6,
-                    ),
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      onTap: () {
-                        final mine = p['mine'] != false;
-                        final owner = '${p['ownerName'] ?? ''}'.trim();
-                        setState(() {
-                          if (!mine) {
-                            _lastPersonId = null;
-                            _status = owner.isEmpty
-                                ? '${p['name']} đã đồng bộ từ server'
-                                : '${p['name']} thuộc tài khoản $owner';
-                            return;
-                          }
-                          _lastPersonId = '${p['personId']}';
-                          _nameCtrl.text = '${p['name']}';
-                          _status =
-                              'Đã chọn ${p['name']} — có thể thêm ảnh mẫu';
-                        });
-                      },
-                      selected: _lastPersonId == '${p['personId']}',
-                      leading: CircleAvatar(
-                        backgroundColor: AppColors.sage.withValues(alpha: 0.15),
-                        foregroundColor: AppColors.sage,
-                        child: Text(
-                          () {
-                            final n = '${p['name']}';
-                            return n.isNotEmpty
-                                ? n.substring(0, 1).toUpperCase()
-                                : '?';
-                          }(),
-                        ),
-                      ),
-                      title: Text('${p['name']}'),
-                      subtitle: Text(_faceSubtitle(p)),
-                      trailing: p['mine'] == false
-                          ? null
-                          : IconButton(
-                              icon: const Icon(Icons.delete_outline_rounded),
-                              onPressed: () => _delete('${p['personId']}'),
-                            ),
-                    ),
-                  ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: (_ready && !_syncing) ? _syncPeople : null,
+                  icon: _syncing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_rounded),
+                  label: const Text('Đồng bộ'),
                 ),
               ),
             ],

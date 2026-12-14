@@ -33,7 +33,7 @@ class FaceApi {
   Future<Map<String, String>> _headers() async {
     final t = await _token();
     if (t == null || t.isEmpty) {
-      throw AuthExpiredException('Chưa đăng nhập — cần đăng nhập lại để dùng gallery MongoDB');
+      throw AuthExpiredException('Chưa đăng nhập — cần đăng nhập lại');
     }
     return {
       'Content-Type': 'application/json',
