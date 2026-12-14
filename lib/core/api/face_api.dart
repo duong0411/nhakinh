@@ -96,10 +96,9 @@ class FaceApi {
     return Map<String, dynamic>.from(body['data'] as Map);
   }
 
-  /// 1:N identify từ xa (MongoDB trên Docker).
+  /// Gửi embedding lên server. Cosine so khớp chạy trên server, không so trên máy.
   Future<Map<String, dynamic>> identify({
     required Float32List embedding,
-    double threshold = AppConfig.matchThreshold,
     int topK = 5,
   }) async {
     final res = await http.post(
@@ -107,7 +106,6 @@ class FaceApi {
       headers: await _headers(),
       body: jsonEncode({
         'embedding': embedding.toList(),
-        'threshold': threshold,
         'topK': topK,
       }),
     );
