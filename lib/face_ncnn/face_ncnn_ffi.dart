@@ -61,8 +61,8 @@ class FaceNcnn {
     final dir = await _prepareModels();
     final detP = p.join(dir, 'face_detect.param');
     final detB = p.join(dir, 'face_detect.bin');
-    final recP = p.join(dir, 'mobilefacenet.param');
-    final recB = p.join(dir, 'mobilefacenet.bin');
+    final recP = p.join(dir, 'backbone.param');
+    final recB = p.join(dir, 'backbone.bin');
 
     final a = detP.toNativeUtf8();
     final b = detB.toNativeUtf8();
@@ -93,14 +93,14 @@ class FaceNcnn {
 
   Future<String> _prepareModels() async {
     final docs = await getApplicationSupportDirectory();
-    // bump folder khi đổi model (YuNet → SCRFD-500m) để không dùng cache cũ
-    final out = Directory(p.join(docs.path, 'ncnn_models_v2_scrfd500m'));
+    // bump folder khi đổi model (MobileFaceNet 128 → Backbone 512) để không dùng cache cũ
+    final out = Directory(p.join(docs.path, 'ncnn_models_v3_backbone512'));
     if (!out.existsSync()) out.createSync(recursive: true);
     const files = [
       'face_detect.param',
       'face_detect.bin',
-      'mobilefacenet.param',
-      'mobilefacenet.bin',
+      'backbone.param',
+      'backbone.bin',
     ];
     for (final f in files) {
       final dest = File(p.join(out.path, f));
@@ -120,14 +120,14 @@ class FaceNcnn {
     }
     final img = calloc<Uint8>(rgba.length);
     final box = calloc<Float>(4);
-    final emb = calloc<Float>(128);
+    final emb = calloc<Float>(512);
     final score = calloc<Float>(1);
     try {
       img.asTypedList(rgba.length).setAll(0, rgba);
       final n = _detect!(img, width, height, box, emb, score);
       if (n <= 0) return (box: null, emb: null, count: n);
       final fb = FaceBox(box[0], box[1], box[2], box[3], score[0]);
-      final e = Float32List.fromList(emb.asTypedList(128));
+      final e = Float32List.fromList(emb.asTypedList(512));
       return (box: fb, emb: e, count: n);
     } finally {
       calloc.free(img);

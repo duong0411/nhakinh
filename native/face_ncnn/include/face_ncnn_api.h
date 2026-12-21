@@ -20,13 +20,13 @@ FACE_API void face_ncnn_release(void);
  * Detect + embed largest face.
  * rgba: width*height*4 (RGBA8888)
  * out_box: [x1,y1,x2,y2] float
- * out_emb: 128 floats (L2-normalized), or nullptr to skip embed
+ * out_emb: 512 floats (L2-normalized), or nullptr to skip embed
  * Returns number of faces (0..n). Negative = error.
  */
 FACE_API int face_ncnn_detect_embed(const unsigned char* rgba, int width, int height,
                                     float* out_box, float* out_emb, float* out_score);
 
-/** Cosine similarity between two 128-d embeddings. */
+/** Cosine similarity between two 512-d embeddings. */
 FACE_API float face_ncnn_cosine(const float* a, const float* b, int dim);
 
 #ifdef __cplusplus

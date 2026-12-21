@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -9,6 +11,7 @@ import '../../core/mqtt/door_mqtt.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../face_ncnn/camera_rgba.dart';
+import '../../face_ncnn/face_image.dart';
 import '../../face_ncnn/face_ncnn_ffi.dart';
 import '../auth/login_screen.dart';
 import 'face_register_screen.dart';
@@ -187,7 +190,16 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
         return;
       }
 
-      final id = await _api.identify(embedding: r.emb!);
+      Uint8List? facePng;
+      if (r.box != null) {
+        facePng = await faceCropPng(
+          frame.bytes,
+          frame.width,
+          frame.height,
+          r.box!,
+        );
+      }
+      final id = await _api.identify(embedding: r.emb!, imageBytes: facePng);
       if (!mounted) return;
 
       final accepted = id['accepted'] as Map<String, dynamic>?;
@@ -218,7 +230,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _status = 'Lỗi: $e');
+      setState(() => _status = 'Chưa nhận diện được, thử lại');
     }
   }
 

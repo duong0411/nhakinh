@@ -16,7 +16,7 @@ ncnn::Net g_det;
 ncnn::Net g_rec;
 bool g_ready = false;
 
-constexpr int kEmbDim = 128;
+constexpr int kEmbDim = 512;
 // SCRFD-500m — model detect nhỏ nhất (nihui/ncnn-assets)
 constexpr int kDetTarget = 320;  // letterbox; multiple of 32
 constexpr float kDetConf = 0.3f;
@@ -233,19 +233,17 @@ bool embed_face(const unsigned char* rgba, int width, int height, const Face& f,
     memcpy(crop.data() + y * bw * 4, rgba + ((y1 + y) * width + x1) * 4, bw * 4);
   }
 
+  // Backbone tự chuẩn hóa trong graph: (pixel - 127.5) * 0.078125.
   ncnn::Mat in =
       ncnn::Mat::from_pixels_resize(crop.data(), ncnn::Mat::PIXEL_RGBA2RGB, bw, bh, 112, 112);
-  const float mean[3] = {127.5f, 127.5f, 127.5f};
-  const float norm[3] = {1.f / 128.f, 1.f / 128.f, 1.f / 128.f};
-  in.substract_mean_normalize(mean, norm);
 
   ncnn::Extractor ex = g_rec.create_extractor();
-  ex.input("x", in);
+  ex.input("input", in);
   ncnn::Mat out;
-  if (ex.extract("fetch_name_0", out) != 0) return false;
-  const int dim = std::min(kEmbDim, out.w * out.h * out.c);
-  memcpy(out_emb, out.data, sizeof(float) * dim);
-  for (int i = dim; i < kEmbDim; i++) out_emb[i] = 0;
+  if (ex.extract("output", out) != 0) return false;
+  const int dim = out.w * out.h * out.c;
+  if (out.data == nullptr || dim < kEmbDim) return false;
+  memcpy(out_emb, out.data, sizeof(float) * kEmbDim);
   l2_normalize(out_emb, kEmbDim);
   return true;
 }

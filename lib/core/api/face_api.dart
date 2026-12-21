@@ -111,14 +111,18 @@ class FaceApi {
   }
 
   /// Gửi embedding lên server. Cosine so khớp chạy trên server, không so trên máy.
+  /// [imageBytes] gửi kèm để server lưu ảnh lần nhận diện.
   Future<Map<String, dynamic>> identify({
     required Float32List embedding,
+    Uint8List? imageBytes,
   }) async {
     final res = await http.post(
       _u('/api/faces/identify'),
       headers: await _headers(),
       body: jsonEncode({
         'embedding': embedding.toList(),
+        if (imageBytes != null && imageBytes.isNotEmpty)
+          'image': base64Encode(imageBytes),
       }),
     );
     final body = jsonDecode(res.body) as Map<String, dynamic>;

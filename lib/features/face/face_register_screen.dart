@@ -331,8 +331,8 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                                 Expanded(
                                   child: Text(
                                     faceOk
-                                        ? 'Detect OK · ${_faceScore!.toStringAsFixed(2)}'
-                                        : 'Không detect được mặt',
+                                        ? 'Đã thấy khuôn mặt'
+                                        : 'Chưa thấy khuôn mặt',
                                     style: const TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.w700,
