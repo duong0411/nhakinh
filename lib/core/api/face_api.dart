@@ -70,16 +70,27 @@ class FaceApi {
     return synced.people;
   }
 
+  void _requireEmbedding512(Float32List embedding) {
+    if (embedding.length != 512) {
+      throw Exception('Embedding phải đủ 512 chiều');
+    }
+  }
+
   Future<Map<String, dynamic>> register({
     required String name,
     required Float32List embedding,
     String? personId,
   }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw Exception('Cần tên thành viên');
+    }
+    _requireEmbedding512(embedding);
     final res = await http.post(
       _u('/api/faces/register'),
       headers: await _headers(),
       body: jsonEncode({
-        'name': name,
+        'name': trimmed,
         'embedding': embedding.toList(),
         if (personId != null) 'personId': personId,
       }),
@@ -95,6 +106,7 @@ class FaceApi {
     required String personId,
     required Float32List embedding,
   }) async {
+    _requireEmbedding512(embedding);
     final res = await http.post(
       _u('/api/faces/sample'),
       headers: await _headers(),
@@ -116,6 +128,7 @@ class FaceApi {
     required Float32List embedding,
     Uint8List? imageBytes,
   }) async {
+    _requireEmbedding512(embedding);
     final res = await http.post(
       _u('/api/faces/identify'),
       headers: await _headers(),

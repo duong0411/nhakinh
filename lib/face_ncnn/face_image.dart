@@ -53,7 +53,7 @@ Future<FacePhotoResult> detectEmbedFromPhotoBytes(
     );
     lastCount = r.count;
     if (r.count < 0) {
-      throw StateError('Nhận diện lỗi (mã ${r.count}). Thử lại.');
+      throw StateError('Chưa nhận diện được. Thử lại.');
     }
     if (r.emb != null && r.box != null) {
       final score = r.box!.score;

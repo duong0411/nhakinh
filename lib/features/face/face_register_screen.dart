@@ -23,6 +23,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   final _picker = ImagePicker();
   final _nameCtrl = TextEditingController();
   bool _syncing = false;
+  List<Map<String, dynamic>> _people = [];
 
   Uint8List? _preview;
   double? _faceScore;
@@ -35,8 +36,23 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   @override
   void initState() {
     super.initState();
+    _nameCtrl.addListener(_onNameChanged);
     _setup();
   }
+
+  void _onNameChanged() {
+    if (mounted) setState(() {});
+  }
+
+  String _nameKey(String value) => value.trim().toLowerCase();
+
+  int _sameNameCount(String name) {
+    final key = _nameKey(name);
+    if (key.isEmpty) return 0;
+    return _people.where((p) => _nameKey('${p['name'] ?? ''}') == key).length;
+  }
+
+  bool get _duplicateName => _sameNameCount(_nameCtrl.text) > 0;
 
   Future<void> _setup() async {
     try {
@@ -49,12 +65,13 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
         _status = 'Chụp hoặc tải ảnh → hệ thống tự kiểm tra mặt';
       });
     } catch (e) {
-      setState(() => _status = 'Không khởi tạo nhận diện: $e');
+      setState(() => _status = 'Không khởi tạo được nhận diện');
     }
   }
 
   Future<void> _reloadList() async {
-    await _api.sync();
+    final synced = await _api.sync();
+    _people = synced.people;
   }
 
   Future<void> _syncPeople() async {
@@ -66,8 +83,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       _toast('Đã đồng bộ');
       setState(() => _status = 'Đã đồng bộ');
     } catch (e) {
-      final msg = '$e'.replaceFirst('Exception: ', '');
-      if (mounted) _toast(msg);
+      if (mounted) _toast('Không đồng bộ được');
     } finally {
       if (mounted) setState(() => _syncing = false);
     }
@@ -97,7 +113,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       if (!mounted) return;
       setState(() {
         _detecting = false;
-        _status = 'Không lấy được ảnh: $e';
+        _status = 'Không lấy được ảnh';
       });
     }
   }
@@ -113,12 +129,10 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
         _detecting = false;
       });
     } catch (e) {
-      final msg =
-          '$e'.replaceFirst('Bad state: ', '').replaceFirst('Exception: ', '');
       if (!mounted) return;
       setState(() {
         _faceScore = null;
-        _status = msg;
+        _status = _publicMessage(e, 'Chưa thấy khuôn mặt');
         _detecting = false;
       });
     }
@@ -134,6 +148,29 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       return r.emb;
     }
     return embeddingFromPhotoBytes(bytes);
+  }
+
+  String _publicMessage(Object error, String fallback) {
+    final text = '$error'
+        .replaceFirst('Bad state: ', '')
+        .replaceFirst('Exception: ', '')
+        .trim();
+    if (text.isEmpty) return fallback;
+    final lower = text.toLowerCase();
+    const blocked = [
+      'socket',
+      'timeout',
+      'failed host',
+      'connection',
+      'os error',
+      'handshake',
+      'clientexception',
+      'formatexception',
+      'null check',
+      'errno',
+    ];
+    if (blocked.any(lower.contains) || text.contains('mã ')) return fallback;
+    return text.split('\n').first;
   }
 
   void _toast(String msg) {
@@ -173,13 +210,14 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       _lastPersonId = '${data['personId']}';
       await _reloadList();
       if (!mounted) return;
-      setState(() => _status = 'Đã đăng ký ${data['name']}');
-      _toast('Đã đăng ký ${data['name']}');
-    } catch (e) {
-      final msg =
-          '$e'.replaceFirst('Bad state: ', '').replaceFirst('Exception: ', '');
+      final savedName = '${data['name']}';
+      final msg = 'Đã đăng ký $savedName';
       setState(() => _status = msg);
-      if (mounted) _toast(msg.split('\n').first);
+      _toast(msg);
+    } catch (e) {
+      final msg = _publicMessage(e, 'Chưa lưu được, thử lại');
+      setState(() => _status = msg);
+      if (mounted) _toast(msg);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -202,17 +240,15 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
     });
     try {
       final emb = await _embeddingFromPreview();
-      final data =
-          await _api.addSample(personId: _lastPersonId!, embedding: emb);
+      await _api.addSample(personId: _lastPersonId!, embedding: emb);
       await _reloadList();
       if (!mounted) return;
       setState(() => _status = 'Đã thêm ảnh mẫu');
       _toast('Đã thêm ảnh mẫu');
     } catch (e) {
-      final msg =
-          '$e'.replaceFirst('Bad state: ', '').replaceFirst('Exception: ', '');
+      final msg = _publicMessage(e, 'Chưa thêm được ảnh mẫu, thử lại');
       setState(() => _status = msg);
-      if (mounted) _toast(msg.split('\n').first);
+      if (mounted) _toast(msg);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -220,8 +256,44 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
 
   @override
   void dispose() {
+    _nameCtrl.removeListener(_onNameChanged);
     _nameCtrl.dispose();
     super.dispose();
+  }
+
+  Widget _memberRow(Map<String, dynamic> person) {
+    final name = '${person['name'] ?? ''}'.trim();
+    final duplicated = _sameNameCount(name) > 1;
+    final samples = person['sampleCount'];
+    return Row(
+      children: [
+        Icon(
+          duplicated ? Icons.warning_amber_rounded : Icons.person_rounded,
+          color: duplicated ? AppColors.amber : AppColors.sage,
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                name.isEmpty ? 'Chưa có tên' : name,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                duplicated
+                    ? 'Trùng tên'
+                    : '${samples ?? 0} ảnh mẫu',
+                style: TextStyle(
+                  color: duplicated ? AppColors.amber : AppColors.inkSoft,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -400,12 +472,26 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                         prefixIcon: Icon(Icons.person_outline_rounded),
                       ),
                     ),
+                    if (_duplicateName) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Tên "${_nameCtrl.text.trim()}" đã có, không thể đăng ký.',
+                          style: const TextStyle(
+                            color: AppColors.amber,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Row(
                       children: [
                         Expanded(
                           child: FilledButton(
-                            onPressed: (_busy || !_ready || !faceOk)
+                            onPressed: (_busy || !_ready || !faceOk || _duplicateName)
                                 ? null
                                 : _registerNew,
                             child: Padding(
@@ -441,19 +527,42 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                 ),
               ),
               const SizedBox(height: 20),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: (_ready && !_syncing) ? _syncPeople : null,
-                  icon: _syncing
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.sync_rounded),
-                  label: const Text('Đồng bộ'),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Thành viên đã đăng ký',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: (_ready && !_syncing) ? _syncPeople : null,
+                    icon: _syncing
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.sync_rounded),
+                    label: const Text('Đồng bộ'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SoftPanel(
+                child: _people.isEmpty
+                    ? const Text(
+                        'Chưa có thành viên',
+                        style: TextStyle(color: AppColors.inkSoft),
+                      )
+                    : Column(
+                        children: [
+                          for (var i = 0; i < _people.length; i++) ...[
+                            if (i > 0) const Divider(height: 16),
+                            _memberRow(_people[i]),
+                          ],
+                        ],
+                      ),
               ),
             ],
           ),

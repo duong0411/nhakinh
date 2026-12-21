@@ -124,9 +124,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       setState(() {
         _authExpired = expired;
         _camFailed = !expired;
-        _status = expired
-            ? msg.replaceFirst(RegExp(r'^Exception:\s*'), '')
-            : 'Không mở được nhận diện: $e';
+        _status = expired ? 'Cần đăng nhập lại' : 'Không mở được nhận diện';
       });
     }
   }
@@ -246,7 +244,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Không đồng bộ được: $e')),
+        const SnackBar(content: Text('Không đồng bộ được')),
       );
     } finally {
       if (mounted) setState(() => _syncing = false);
