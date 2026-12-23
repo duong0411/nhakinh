@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../face_ncnn/face_ncnn_ffi.dart' show kFaceEmbeddingDim;
+import '../../face_ncnn/face_ncnn_ffi.dart' show kFaceEmbeddingDim, kFaceModel;
 import '../config.dart';
 import 'api_errors.dart';
 
@@ -93,6 +93,7 @@ class FaceApi {
       body: jsonEncode({
         'name': trimmed,
         'embedding': embedding.toList(),
+        'model': kFaceModel,
         if (personId != null) 'personId': personId,
       }),
     );
@@ -114,6 +115,7 @@ class FaceApi {
       body: jsonEncode({
         'personId': personId,
         'embedding': embedding.toList(),
+        'model': kFaceModel,
       }),
     );
     final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -135,6 +137,7 @@ class FaceApi {
       headers: await _headers(),
       body: jsonEncode({
         'embedding': embedding.toList(),
+        'model': kFaceModel,
         if (imageBytes != null && imageBytes.isNotEmpty)
           'image': base64Encode(imageBytes),
       }),

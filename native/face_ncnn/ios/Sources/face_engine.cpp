@@ -233,9 +233,12 @@ bool embed_face(const unsigned char* rgba, int width, int height, const Face& f,
     memcpy(crop.data() + y * bw * 4, rgba + ((y1 + y) * width + x1) * 4, bw * 4);
   }
 
-  // IR50 e256 tự chuẩn hóa trong graph: (pixel - 127.5) * 0.078125.
+  // SFace IR50 e256 không tự chuẩn hóa: đầu vào RGB phải về [-1, 1].
   ncnn::Mat in =
       ncnn::Mat::from_pixels_resize(crop.data(), ncnn::Mat::PIXEL_RGBA2RGB, bw, bh, 112, 112);
+  const float mean[3] = {127.5f, 127.5f, 127.5f};
+  const float norm[3] = {1.f / 127.5f, 1.f / 127.5f, 1.f / 127.5f};
+  in.substract_mean_normalize(mean, norm);
 
   ncnn::Extractor ex = g_rec.create_extractor();
   ex.input("input", in);

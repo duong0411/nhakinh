@@ -27,6 +27,10 @@ class FaceBox {
 /// Số chiều embedding của model IR50 e256, phải khớp kEmbDim trong face_engine.cpp.
 const int kFaceEmbeddingDim = 256;
 
+/// Tên model gửi kèm embedding. Server từ chối vector của model khác,
+/// phải khớp EMBEDDING_MODEL trong backend/config/face.js.
+const String kFaceModel = 'sface_ir50_e256_b160000';
+
 class FaceNcnn {
   FaceNcnn._();
   static final FaceNcnn instance = FaceNcnn._();
@@ -64,8 +68,8 @@ class FaceNcnn {
     final dir = await _prepareModels();
     final detP = p.join(dir, 'face_detect.param');
     final detB = p.join(dir, 'face_detect.bin');
-    final recP = p.join(dir, 'ir50_e256.param');
-    final recB = p.join(dir, 'ir50_e256.bin');
+    final recP = p.join(dir, 'sface_ir50_e256.param');
+    final recB = p.join(dir, 'sface_ir50_e256.bin');
 
     final a = detP.toNativeUtf8();
     final b = detB.toNativeUtf8();
@@ -96,20 +100,24 @@ class FaceNcnn {
 
   Future<String> _prepareModels() async {
     final docs = await getApplicationSupportDirectory();
-    // bump folder khi đổi model (Backbone 512 → IR50 256) để không dùng cache cũ
-    final old = Directory(p.join(docs.path, 'ncnn_models_v3_backbone512'));
-    if (old.existsSync()) {
+    // bump folder khi đổi model (kể cả khi cùng 256 chiều) để không dùng cache cũ
+    for (final name in const [
+      'ncnn_models_v3_backbone512',
+      'ncnn_models_v4_ir50_e256',
+    ]) {
+      final old = Directory(p.join(docs.path, name));
+      if (!old.existsSync()) continue;
       try {
-        old.deleteSync(recursive: true); // model cũ ~87MB
+        old.deleteSync(recursive: true); // model cũ ~75-87MB
       } catch (_) {}
     }
-    final out = Directory(p.join(docs.path, 'ncnn_models_v4_ir50_e256'));
+    final out = Directory(p.join(docs.path, 'ncnn_models_v5_sface_e256'));
     if (!out.existsSync()) out.createSync(recursive: true);
     const files = [
       'face_detect.param',
       'face_detect.bin',
-      'ir50_e256.param',
-      'ir50_e256.bin',
+      'sface_ir50_e256.param',
+      'sface_ir50_e256.bin',
     ];
     for (final f in files) {
       final dest = File(p.join(out.path, f));
