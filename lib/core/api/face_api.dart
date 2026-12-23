@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../face_ncnn/face_ncnn_ffi.dart' show kFaceEmbeddingDim;
 import '../config.dart';
 import 'api_errors.dart';
 
@@ -70,9 +71,9 @@ class FaceApi {
     return synced.people;
   }
 
-  void _requireEmbedding512(Float32List embedding) {
-    if (embedding.length != 512) {
-      throw Exception('Embedding phải đủ 512 chiều');
+  void _requireEmbeddingDim(Float32List embedding) {
+    if (embedding.length != kFaceEmbeddingDim) {
+      throw Exception('Embedding phải đủ $kFaceEmbeddingDim chiều');
     }
   }
 
@@ -85,7 +86,7 @@ class FaceApi {
     if (trimmed.isEmpty) {
       throw Exception('Cần tên thành viên');
     }
-    _requireEmbedding512(embedding);
+    _requireEmbeddingDim(embedding);
     final res = await http.post(
       _u('/api/faces/register'),
       headers: await _headers(),
@@ -106,7 +107,7 @@ class FaceApi {
     required String personId,
     required Float32List embedding,
   }) async {
-    _requireEmbedding512(embedding);
+    _requireEmbeddingDim(embedding);
     final res = await http.post(
       _u('/api/faces/sample'),
       headers: await _headers(),
@@ -128,7 +129,7 @@ class FaceApi {
     required Float32List embedding,
     Uint8List? imageBytes,
   }) async {
-    _requireEmbedding512(embedding);
+    _requireEmbeddingDim(embedding);
     final res = await http.post(
       _u('/api/faces/identify'),
       headers: await _headers(),

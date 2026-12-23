@@ -24,6 +24,9 @@ class FaceBox {
   final double x1, y1, x2, y2, score;
 }
 
+/// Số chiều embedding của model IR50 e256, phải khớp kEmbDim trong face_engine.cpp.
+const int kFaceEmbeddingDim = 256;
+
 class FaceNcnn {
   FaceNcnn._();
   static final FaceNcnn instance = FaceNcnn._();
@@ -61,8 +64,8 @@ class FaceNcnn {
     final dir = await _prepareModels();
     final detP = p.join(dir, 'face_detect.param');
     final detB = p.join(dir, 'face_detect.bin');
-    final recP = p.join(dir, 'backbone.param');
-    final recB = p.join(dir, 'backbone.bin');
+    final recP = p.join(dir, 'ir50_e256.param');
+    final recB = p.join(dir, 'ir50_e256.bin');
 
     final a = detP.toNativeUtf8();
     final b = detB.toNativeUtf8();
@@ -93,14 +96,20 @@ class FaceNcnn {
 
   Future<String> _prepareModels() async {
     final docs = await getApplicationSupportDirectory();
-    // bump folder khi đổi model (MobileFaceNet 128 → Backbone 512) để không dùng cache cũ
-    final out = Directory(p.join(docs.path, 'ncnn_models_v3_backbone512'));
+    // bump folder khi đổi model (Backbone 512 → IR50 256) để không dùng cache cũ
+    final old = Directory(p.join(docs.path, 'ncnn_models_v3_backbone512'));
+    if (old.existsSync()) {
+      try {
+        old.deleteSync(recursive: true); // model cũ ~87MB
+      } catch (_) {}
+    }
+    final out = Directory(p.join(docs.path, 'ncnn_models_v4_ir50_e256'));
     if (!out.existsSync()) out.createSync(recursive: true);
     const files = [
       'face_detect.param',
       'face_detect.bin',
-      'backbone.param',
-      'backbone.bin',
+      'ir50_e256.param',
+      'ir50_e256.bin',
     ];
     for (final f in files) {
       final dest = File(p.join(out.path, f));
@@ -120,14 +129,14 @@ class FaceNcnn {
     }
     final img = calloc<Uint8>(rgba.length);
     final box = calloc<Float>(4);
-    final emb = calloc<Float>(512);
+    final emb = calloc<Float>(kFaceEmbeddingDim);
     final score = calloc<Float>(1);
     try {
       img.asTypedList(rgba.length).setAll(0, rgba);
       final n = _detect!(img, width, height, box, emb, score);
       if (n <= 0) return (box: null, emb: null, count: n);
       final fb = FaceBox(box[0], box[1], box[2], box[3], score[0]);
-      final e = Float32List.fromList(emb.asTypedList(512));
+      final e = Float32List.fromList(emb.asTypedList(kFaceEmbeddingDim));
       return (box: fb, emb: e, count: n);
     } finally {
       calloc.free(img);
