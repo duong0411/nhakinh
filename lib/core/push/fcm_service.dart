@@ -100,12 +100,11 @@ class FcmService {
 
   Future<void> _onForegroundMessage(RemoteMessage message) async {
     final data = message.data;
-    final gas = int.tryParse('${data['gas'] ?? ''}') ?? 0;
     final alert = data['gasAlert'] == '1' ||
         data['type'] == 'gas_alert' ||
         message.notification != null;
     if (alert) {
-      await GasAlert.instance.handleVitals(gasAlert: true, gas: gas);
+      await GasAlert.instance.handleVitals(gasAlert: true);
     }
   }
 

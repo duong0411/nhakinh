@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/alerts/gas_alert.dart';
 import '../../core/config.dart';
 import '../../core/mqtt/home_mqtt.dart';
-import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/home_atmosphere.dart';
+import '../../core/widgets/house_code_sheet.dart';
 
 class SmartControlScreen extends StatefulWidget {
   const SmartControlScreen({super.key});
@@ -17,132 +16,43 @@ class SmartControlScreen extends StatefulWidget {
 
 class _SmartControlScreenState extends State<SmartControlScreen> {
   final _mqtt = HomeMqtt();
-  late final TextEditingController _chipCtrl;
-  String _status = 'Đang kết nối nhà kính...';
-  bool _online = false;
   bool _connecting = false;
-  String? _dialogKey;
-  bool _editingRules = false;
-
-  late bool _darkLight;
-  late double _gasThreshold;
-  late double _co2Threshold;
-  late double _soilThreshold;
-  late double _doorHoldSec;
+  GreenhouseAlert? _shownAlert;
 
   @override
   void initState() {
     super.initState();
-    _chipCtrl = TextEditingController(text: AppConfig.chipId);
-    _darkLight = true;
-    _gasThreshold = 512;
-    _co2Threshold = 512;
-    _soilThreshold = 600;
-    _doorHoldSec = 5;
     GasAlert.instance.requestPermission();
+    _mqtt.addListener(_onData);
     _boot();
   }
 
   Future<void> _boot() async {
-    setState(() {
-      _connecting = true;
-      _status = 'Đang kết nối ${AppConfig.chipId}...';
-      _online = false;
-    });
+    setState(() => _connecting = true);
     try {
       await _mqtt.connect();
-      _mqtt.addListener(_syncFromMqtt);
-      if (!mounted) return;
-      setState(() {
-        _status = 'Đã kết nối · ${AppConfig.chipId}';
-        _online = true;
-        _connecting = false;
-      });
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _status = 'Mất kết nối — kiểm tra mạng / Chip ID';
-        _online = false;
-        _connecting = false;
-      });
+      // Giao diện đọc _mqtt.connected để báo mất kết nối.
     }
+    if (mounted) setState(() => _connecting = false);
   }
 
-  Future<void> _connectHouse() async {
-    final id = _chipCtrl.text.trim();
-    if (id.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nhập Chip ID trước khi kết nối')),
-      );
-      return;
-    }
-    setState(() {
-      _connecting = true;
-      _status = 'Đang kết nối $id...';
-      _online = false;
-    });
-    final auth = context.read<AuthProvider>();
-    try {
-      final ok = await auth.saveChipId(id);
-      if (!ok) throw Exception(auth.errorMessage ?? 'Không lưu Chip ID');
-      _mqtt.removeListener(_syncFromMqtt);
-      await _mqtt.reconnect();
-      _mqtt.addListener(_syncFromMqtt);
-      if (!mounted) return;
-      setState(() {
-        _status = 'Đã kết nối · ${AppConfig.chipId}';
-        _online = true;
-        _connecting = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _status = 'Kết nối thất bại — kiểm tra mạng / Chip ID';
-        _online = false;
-        _connecting = false;
-      });
-    }
+  Future<void> _changeHouse() async {
+    if (await showHouseCodeSheet(context) && mounted) await _boot();
   }
 
-  void _syncFromMqtt() {
-    final v = _mqtt.vitals;
-    if (!_editingRules) {
-      setState(() {
-        _darkLight = v.darkLightOn;
-        _gasThreshold = v.gasThreshold.toDouble();
-        _co2Threshold = v.co2Threshold.toDouble();
-        _soilThreshold = v.soilThreshold.toDouble();
-        _doorHoldSec = v.doorHoldSec.toDouble();
-      });
-    }
-    _maybeShowAlert(v);
-  }
-
-  void _maybeShowAlert(HomeVitals v) {
-    if (!v.flame && !v.gasAlert && !v.co2Alert) {
-      _dialogKey = null;
-      return;
-    }
-    final key = '${v.flame ? 1 : 0}${v.gasAlert ? 1 : 0}${v.co2Alert ? 1 : 0}';
-    if (_dialogKey == key || !mounted) return;
-    _dialogKey = key;
-    final title = v.flame
-        ? 'Cảnh báo cháy'
-        : v.gasAlert
-            ? 'Cảnh báo gas'
-            : 'Cảnh báo CO2';
-    final body = v.flame
-        ? 'Có lửa tại nhà kính ${AppConfig.chipId}. Cả hai còi đang kêu.'
-        : v.gasAlert
-            ? 'Khí gas vượt ngưỡng (${v.gas}/1023). Kiểm tra thông gió.'
-            : 'CO2 vượt ngưỡng (${v.co2}/1023). Còi phòng ngủ sẽ kêu khi AUTO.';
+  void _onData() {
+    if (!mounted || !_mqtt.ready) return;
+    final alert = GreenhouseAlert.of(_mqtt.vitals);
+    if (alert == _shownAlert) return;
+    _shownAlert = alert;
+    if (alert == null) return;
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.warning_amber_rounded,
-            color: AppColors.danger, size: 40),
-        title: Text(title),
-        content: Text(body),
+        icon: Icon(alert.icon, color: AppColors.danger, size: 44),
+        title: Text(alert.title),
+        content: Text(alert.advice),
         actions: [
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
@@ -154,141 +64,99 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
     );
   }
 
+  void _send(String topic, String payload) {
+    if (!_mqtt.send(topic, payload)) {
+      showMessage(context, 'Thiết bị đang mất kết nối, vui lòng thử lại.');
+    }
+  }
+
   @override
   void dispose() {
-    _chipCtrl.dispose();
-    _mqtt.removeListener(_syncFromMqtt);
-    _mqtt.disconnect();
+    _mqtt.removeListener(_onData);
+    _mqtt.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
     return AnimatedBuilder(
       animation: _mqtt,
       builder: (context, _) {
         final v = _mqtt.vitals;
-        final isAuto = v.mode == 'AUTO';
+        final ready = _mqtt.ready && !_connecting;
+        final alert = GreenhouseAlert.of(v);
         return Scaffold(
           body: HomeAtmosphere(
             child: SafeArea(
               child: Column(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 16, 0),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.arrow_back_rounded),
-                        ),
-                        Expanded(
-                          child: Text(
-                            'Nhà kính',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ),
-                        StatusDot(ok: _online, label: _status),
-                      ],
+                  ScreenHeader(
+                    title: 'Nhà kính',
+                    trailing: StatusDot(
+                      ok: ready,
+                      label: ready
+                          ? 'Đã kết nối'
+                          : _connecting
+                          ? 'Đang kết nối'
+                          : 'Chưa kết nối',
                     ),
                   ),
                   Expanded(
                     child: ListView(
                       padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                      physics: const BouncingScrollPhysics(),
-                      children: [
-                        _ChipConnect(
-                          controller: _chipCtrl,
-                          connecting: _connecting,
-                          onConnect: _connectHouse,
-                        ),
-                        const SizedBox(height: 16),
-                        if (v.flame)
-                          const _AlertBanner(
-                            text: 'CÓ LỬA — cả hai còi đang kêu',
-                          )
-                        else if (v.gasAlert)
-                          const _AlertBanner(
-                            text: 'GAS VƯỢT NGƯỠNG — kiểm tra thông gió',
-                          )
-                        else if (v.co2Alert)
-                          const _AlertBanner(
-                            text: 'CO2 VƯỢT NGƯỠNG — còi phòng ngủ',
-                            color: AppColors.amber,
-                          ),
-                        if (v.flame || v.gasAlert || v.co2Alert)
-                          const SizedBox(height: 12),
-                        _Vitals(v: v),
-                        const SizedBox(height: 20),
-                        Text('Chế độ',
-                            style: Theme.of(context).textTheme.titleMedium),
-                        const SizedBox(height: 10),
-                        _ModeSwitch(
-                          isAuto: isAuto,
-                          onChanged: (auto) async {
-                            await _mqtt.setMode(auto);
-                          },
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          isAuto
-                              ? 'AUTO: gas bật quạt hút, tối bật đèn, đất khô bật bơm, CO2 kêu còi ngủ. Có lửa thì cả hai còi kêu.'
-                              : 'Thủ công: bật/tắt quạt, đèn, bơm và còi trên app. Cảm biến không ghi đè.',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(color: AppColors.inkSoft),
-                        ),
-                        const SizedBox(height: 16),
-                        _Devices(v: v, mqtt: _mqtt),
-                        const SizedBox(height: 22),
-                        _Rules(
-                          darkLight: _darkLight,
-                          gasThreshold: _gasThreshold,
-                          co2Threshold: _co2Threshold,
-                          soilThreshold: _soilThreshold,
-                          doorHoldSec: _doorHoldSec,
-                          liveGas: v.gas,
-                          liveCo2: v.co2,
-                          liveSoil: v.soil,
-                          onDark: (x) => setState(() {
-                            _editingRules = true;
-                            _darkLight = x;
-                          }),
-                          onGas: (x) => setState(() {
-                            _editingRules = true;
-                            _gasThreshold = x;
-                          }),
-                          onCo2: (x) => setState(() {
-                            _editingRules = true;
-                            _co2Threshold = x;
-                          }),
-                          onSoil: (x) => setState(() {
-                            _editingRules = true;
-                            _soilThreshold = x;
-                          }),
-                          onHold: (x) => setState(() {
-                            _editingRules = true;
-                            _doorHoldSec = x;
-                          }),
-                          onSave: () async {
-                            await _mqtt.saveRules(
-                              darkLightOn: _darkLight,
-                              gasThreshold: _gasThreshold.round(),
-                              co2Threshold: _co2Threshold.round(),
-                              soilThreshold: _soilThreshold.round(),
-                              doorHoldSec: _doorHoldSec.round(),
-                            );
-                            if (!mounted) return;
-                            setState(() => _editingRules = false);
-                            ScaffoldMessenger.of(this.context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Đã gửi ngưỡng xuống ESP32'),
+                      children: ready
+                          ? [
+                              if (alert != null) ...[
+                                AlertBanner(alert: alert),
+                                const SizedBox(height: 14),
+                              ],
+                              Text(
+                                'Tình trạng hiện tại',
+                                style: text.titleMedium,
                               ),
-                            );
-                          },
-                        ),
-                      ],
+                              const SizedBox(height: 10),
+                              VitalsPanel(v: v),
+                              const SizedBox(height: 24),
+                              Text('Thiết bị', style: text.titleMedium),
+                              const SizedBox(height: 10),
+                              ModeSwitch(
+                                isAuto: v.isAuto,
+                                onChanged: (auto) => _send(
+                                  AppConfig.cmndMode,
+                                  auto ? 'AUTO' : 'MANUAL',
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                child: Text(
+                                  v.isAuto
+                                      ? 'Nhà kính đang tự chăm sóc. Chọn Thủ công để tự bật tắt.'
+                                      : 'Chạm vào thiết bị để bật hoặc tắt.',
+                                  style: text.bodySmall,
+                                ),
+                              ),
+                              DevicePanel(v: v, onSend: _send),
+                              const SizedBox(height: 16),
+                              if (v.rulesLoaded)
+                                RulesEditor(mqtt: _mqtt)
+                              else
+                                OutlinedButton.icon(
+                                  onPressed: _mqtt.requestRules,
+                                  icon: const Icon(Icons.sync_rounded),
+                                  label: const Text('Xem cài đặt tự động'),
+                                ),
+                            ]
+                          : [
+                              ConnectionPanel(
+                                connecting: _connecting,
+                                serverReached: _mqtt.connected,
+                                onRetry: _boot,
+                                onChangeHouse: _changeHouse,
+                              ),
+                            ],
                     ),
                   ),
                 ],
@@ -301,32 +169,67 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
   }
 }
 
-class _AlertBanner extends StatelessWidget {
-  const _AlertBanner({required this.text, this.color = AppColors.danger});
-  final String text;
-  final Color color;
+/// Cảnh báo nguy hiểm nhất đang xảy ra, kèm việc người dùng cần làm.
+enum GreenhouseAlert {
+  flame(
+    Icons.local_fire_department_rounded,
+    'Phát hiện lửa!',
+    'Hãy kiểm tra nhà kính ngay. Nếu có cháy, ra khỏi khu vực và gọi 114.',
+  ),
+  gas(
+    Icons.warning_amber_rounded,
+    'Phát hiện khí gas',
+    'Khóa nguồn gas, mở cửa cho thoáng và không bật tắt thiết bị điện.',
+  ),
+  co2(
+    Icons.cloud_outlined,
+    'CO₂ đang cao',
+    'Mở cửa cho thoáng khí trước khi vào nhà kính.',
+  );
+
+  const GreenhouseAlert(this.icon, this.title, this.advice);
+  final IconData icon;
+  final String title;
+  final String advice;
+
+  static GreenhouseAlert? of(HomeVitals v) => v.flame
+      ? flame
+      : v.gasAlert
+      ? gas
+      : v.co2Alert
+      ? co2
+      : null;
+}
+
+class AlertBanner extends StatelessWidget {
+  const AlertBanner({super.key, required this.alert});
+  final GreenhouseAlert alert;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
-      ),
+    final text = Theme.of(context).textTheme;
+    return Material(
+      color: AppColors.danger,
+      borderRadius: BorderRadius.circular(20),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.all(16),
         child: Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: color),
-            const SizedBox(width: 10),
+            Icon(alert.icon, color: Colors.white, size: 32),
+            const SizedBox(width: 14),
             Expanded(
-              child: Text(
-                text,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: color,
-                      fontWeight: FontWeight.w700,
-                    ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    alert.title,
+                    style: text.titleMedium?.copyWith(color: Colors.white),
+                  ),
+                  Text(
+                    alert.advice,
+                    style: text.bodySmall?.copyWith(color: Colors.white),
+                  ),
+                ],
               ),
             ),
           ],
@@ -336,134 +239,158 @@ class _AlertBanner extends StatelessWidget {
   }
 }
 
-class _ChipConnect extends StatelessWidget {
-  const _ChipConnect({
-    required this.controller,
+/// Đang kết nối hoặc mất kết nối: nói rõ chuyện gì xảy ra và cần làm gì.
+class ConnectionPanel extends StatelessWidget {
+  const ConnectionPanel({
+    super.key,
     required this.connecting,
-    required this.onConnect,
+    required this.serverReached,
+    required this.onRetry,
+    required this.onChangeHouse,
   });
 
-  final TextEditingController controller;
   final bool connecting;
-  final VoidCallback onConnect;
+  final bool serverReached;
+  final VoidCallback onRetry;
+  final VoidCallback onChangeHouse;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final (title, message) = connecting
+        ? ('Đang kết nối với nhà kính', 'Vui lòng đợi trong giây lát.')
+        : serverReached
+        ? (
+            'Đang chờ thiết bị trả lời',
+            'Nếu chờ lâu, hãy kiểm tra bộ điều khiển đã cắm điện, có WiFi và mã nhà kính "${AppConfig.chipId}" là đúng.',
+          )
+        : (
+            'Không có kết nối mạng',
+            'Kiểm tra WiFi hoặc 4G trên điện thoại rồi thử lại.',
+          );
+    return SoftPanel(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          if (connecting)
+            const CircularProgressIndicator()
+          else
+            Icon(
+              serverReached ? Icons.sensors_rounded : Icons.wifi_off_rounded,
+              size: 52,
+              color: AppColors.amber,
+            ),
+          const SizedBox(height: 18),
+          Text(title, textAlign: TextAlign.center, style: text.titleMedium),
+          const SizedBox(height: 6),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: text.bodyMedium?.copyWith(color: AppColors.inkSoft),
+          ),
+          if (!connecting) ...[
+            const SizedBox(height: 20),
+            PrimaryButton(label: 'Thử lại', onPressed: onRetry),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: onChangeHouse,
+              child: const Text('Đổi mã nhà kính'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Hai ô mỗi hàng, cao bằng nhau.
+class _PairGrid extends StatelessWidget {
+  const _PairGrid({required this.children});
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Kết nối ESP32', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 6),
-        Text(
-          'Chip ID mặc định trên firmware là nhakinh.',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: AppColors.inkSoft),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: !connecting,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => onConnect(),
-                decoration: const InputDecoration(
-                  labelText: 'Chip ID',
-                  hintText: 'nhakinh',
+        for (var i = 0; i < children.length; i += 2) ...[
+          if (i > 0) const SizedBox(height: 12),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: children[i]),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: i + 1 < children.length
+                      ? children[i + 1]
+                      : const SizedBox.shrink(),
                 ),
-              ),
+              ],
             ),
-            const SizedBox(width: 10),
-            FilledButton(
-              onPressed: connecting ? null : onConnect,
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
-              child: connecting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Text('Kết nối'),
-            ),
-          ],
-        ),
+          ),
+        ],
       ],
     );
   }
 }
 
-class _Vitals extends StatelessWidget {
-  const _Vitals({required this.v});
+class VitalsPanel extends StatelessWidget {
+  const VitalsPanel({super.key, required this.v});
   final HomeVitals v;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    const none = 'Chưa đo được';
+    String air(bool alert, String bad, String good) => alert
+        ? bad
+        : v.airReady
+        ? good
+        : 'Đang khởi động';
+    return _PairGrid(
       children: [
-        SoftPanel(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-          child: Row(
-            children: [
-              _Metric(
-                icon: Icons.thermostat_rounded,
-                label: 'Nhiệt độ',
-                value: '${v.temp.toStringAsFixed(1)}°',
-              ),
-              _Metric(
-                icon: Icons.water_drop_outlined,
-                label: 'Độ ẩm',
-                value: '${v.humi.toStringAsFixed(0)}%',
-              ),
-              _Metric(
-                icon: Icons.air_rounded,
-                label: 'Gas',
-                value: v.gasAlert ? 'ALERT' : '${v.gas}',
-                warn: v.gasAlert,
-              ),
-              _Metric(
-                icon: Icons.cloud_outlined,
-                label: 'CO2',
-                value: v.co2Alert ? 'ALERT' : '${v.co2}',
-                warn: v.co2Alert,
-              ),
-            ],
-          ),
+        _Metric(
+          icon: Icons.thermostat_rounded,
+          label: 'Nhiệt độ',
+          value: v.hasClimate ? '${v.temp.toStringAsFixed(1)}°C' : none,
         ),
-        const SizedBox(height: 12),
-        SoftPanel(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-          child: Row(
-            children: [
-              _Metric(
-                icon: Icons.grass_rounded,
-                label: 'Đất',
-                value: v.soilDry ? 'Khô ${v.soil}' : 'Ẩm ${v.soil}',
-                warn: v.soilDry,
-              ),
-              _Metric(
-                icon: Icons.local_fire_department_rounded,
-                label: 'Lửa',
-                value: v.flame ? 'CÓ' : 'Không',
-                warn: v.flame,
-              ),
-              _Metric(
-                icon: Icons.wb_twilight_rounded,
-                label: 'Sáng',
-                value: v.dark ? 'Tối' : 'Sáng',
-              ),
-              _Metric(
-                icon: Icons.door_front_door_outlined,
-                label: 'Cửa',
-                value: v.doorOpen ? 'Mở' : 'Đóng',
-              ),
-            ],
-          ),
+        _Metric(
+          icon: Icons.water_drop_outlined,
+          label: 'Độ ẩm không khí',
+          value: v.hasClimate ? '${v.humi.toStringAsFixed(0)}%' : none,
+        ),
+        _Metric(
+          icon: Icons.grass_rounded,
+          label: 'Đất trồng',
+          value: v.soilDry ? 'Đang khô' : 'Đủ ẩm',
+          warn: v.soilDry,
+        ),
+        _Metric(
+          icon: Icons.wb_sunny_outlined,
+          label: 'Ánh sáng',
+          value: v.dark ? 'Trời tối' : 'Đủ sáng',
+        ),
+        _Metric(
+          icon: Icons.shield_outlined,
+          label: 'Khí gas',
+          value: air(v.gasAlert, 'Nguy hiểm', 'An toàn'),
+          warn: v.gasAlert,
+        ),
+        _Metric(
+          icon: Icons.cloud_outlined,
+          label: 'Khí CO₂',
+          value: air(v.co2Alert, 'Đang cao', 'Bình thường'),
+          warn: v.co2Alert,
+        ),
+        _Metric(
+          icon: Icons.local_fire_department_outlined,
+          label: 'Báo cháy',
+          value: v.flame ? 'Có lửa' : 'An toàn',
+          warn: v.flame,
+        ),
+        _Metric(
+          icon: Icons.door_front_door_outlined,
+          label: 'Cửa',
+          value: v.doorOpen ? 'Đang mở' : 'Đã đóng',
         ),
       ],
     );
@@ -485,25 +412,23 @@ class _Metric extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = warn ? AppColors.danger : AppColors.ink;
-    return Expanded(
+    final text = Theme.of(context).textTheme;
+    return SoftPanel(
+      padding: const EdgeInsets.all(14),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 20, color: color.withValues(alpha: 0.7)),
-          const SizedBox(height: 6),
+          Icon(icon, size: 22, color: warn ? AppColors.danger : AppColors.sage),
+          const SizedBox(height: 8),
           Text(
             value,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  color: color,
-                  fontWeight: FontWeight.w700,
-                ),
+            style: text.titleMedium?.copyWith(
+              color: warn ? AppColors.danger : AppColors.ink,
+            ),
           ),
           Text(
             label,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: AppColors.inkSoft),
+            style: text.bodySmall?.copyWith(color: AppColors.inkSoft),
           ),
         ],
       ),
@@ -511,8 +436,9 @@ class _Metric extends StatelessWidget {
   }
 }
 
-class _ModeSwitch extends StatelessWidget {
-  const _ModeSwitch({required this.isAuto, required this.onChanged});
+class ModeSwitch extends StatelessWidget {
+  const ModeSwitch({super.key, required this.isAuto, required this.onChanged});
+
   final bool isAuto;
   final ValueChanged<bool> onChanged;
 
@@ -522,264 +448,180 @@ class _ModeSwitch extends StatelessWidget {
       padding: const EdgeInsets.all(6),
       child: Row(
         children: [
-          Expanded(
-            child: _ModeChip(
-              selected: !isAuto,
-              label: 'Thủ công',
-              icon: Icons.touch_app_rounded,
-              onTap: () => onChanged(false),
+          for (final auto in [false, true])
+            Expanded(
+              child: Semantics(
+                selected: isAuto == auto,
+                button: true,
+                child: Material(
+                  color: isAuto == auto ? AppColors.sage : Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => onChanged(auto),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            auto
+                                ? Icons.auto_awesome_rounded
+                                : Icons.touch_app_rounded,
+                            size: 18,
+                            color: isAuto == auto
+                                ? Colors.white
+                                : AppColors.inkSoft,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              auto ? 'Tự động' : 'Thủ công',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: isAuto == auto
+                                    ? Colors.white
+                                    : AppColors.inkSoft,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-          Expanded(
-            child: _ModeChip(
-              selected: isAuto,
-              label: 'Tự động',
-              icon: Icons.auto_awesome_rounded,
-              onTap: () => onChanged(true),
-            ),
-          ),
         ],
       ),
     );
   }
 }
 
-class _ModeChip extends StatelessWidget {
-  const _ModeChip({
-    required this.selected,
-    required this.label,
-    required this.icon,
-    required this.onTap,
-  });
-
-  final bool selected;
-  final String label;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      decoration: BoxDecoration(
-        color: selected ? AppColors.sage : Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon,
-                    size: 18,
-                    color: selected ? Colors.white : AppColors.inkSoft),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: selected ? Colors.white : AppColors.inkSoft,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Devices extends StatelessWidget {
-  const _Devices({required this.v, required this.mqtt});
+class DevicePanel extends StatelessWidget {
+  const DevicePanel({super.key, required this.v, required this.onSend});
   final HomeVitals v;
-  final HomeMqtt mqtt;
+  final void Function(String topic, String payload) onSend;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    // Ở chế độ tự động, ESP32 bỏ qua lệnh bật tắt trừ lệnh cửa.
+    Widget device(
+      String topic,
+      String title,
+      IconData icon,
+      bool on, {
+      String onText = 'Đang bật',
+      String offText = 'Đang tắt',
+    }) => _DeviceTile(
+      title: title,
+      state: on ? onText : offText,
+      icon: icon,
+      active: on,
+      onTap: v.isAuto ? null : () => onSend(topic, on ? 'OFF' : 'ON'),
+    );
+
+    return _PairGrid(
       children: [
-        Text('Thiết bị', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: _Tile(
-                title: 'Quạt hút',
-                subtitle: v.fanOn ? 'Đang bật' : 'Đang tắt',
-                icon: Icons.air_rounded,
-                active: v.fanOn,
-                accent: AppColors.sage,
-                onTap: () => mqtt.setFan(!v.fanOn),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _Tile(
-                title: 'Đèn',
-                subtitle: v.lightOn ? 'Đang bật' : 'Đang tắt',
-                icon: v.lightOn
-                    ? Icons.lightbulb_rounded
-                    : Icons.lightbulb_outline_rounded,
-                active: v.lightOn,
-                accent: AppColors.amber,
-                onTap: () => mqtt.setLight(!v.lightOn),
-              ),
-            ),
-          ],
+        device(
+          AppConfig.cmndPump,
+          'Máy bơm',
+          Icons.water_drop_rounded,
+          v.pumpOn,
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: _Tile(
-                title: 'Máy bơm',
-                subtitle: v.pumpOn ? 'Đang bật' : 'Đang tắt',
-                icon: Icons.water_damage_rounded,
-                active: v.pumpOn,
-                accent: AppColors.sage,
-                onTap: () => mqtt.setPump(!v.pumpOn),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _Tile(
-                title: 'Còi khách',
-                subtitle: v.buzzerLivingOn ? 'Đang kêu' : 'Im',
-                icon: Icons.campaign_rounded,
-                active: v.buzzerLivingOn,
-                accent: AppColors.amber,
-                onTap: () => mqtt.setBuzzerLiving(!v.buzzerLivingOn),
-              ),
-            ),
-          ],
+        device(AppConfig.cmndFan, 'Quạt hút', Icons.air_rounded, v.fanOn),
+        device(
+          AppConfig.cmndLight,
+          'Đèn',
+          Icons.lightbulb_outline_rounded,
+          v.lightOn,
         ),
-        const SizedBox(height: 12),
-        _Tile(
-          title: 'Còi phòng ngủ',
-          subtitle: v.buzzerBedroomOn ? 'Đang kêu' : 'Im',
-          icon: Icons.notifications_active_rounded,
-          active: v.buzzerBedroomOn,
-          accent: AppColors.amber,
-          onTap: () => mqtt.setBuzzerBedroom(!v.buzzerBedroomOn),
+        _DeviceTile(
+          title: 'Cửa',
+          state: v.doorOpen ? 'Đang mở' : 'Đã đóng',
+          icon: Icons.door_front_door_outlined,
+          active: v.doorOpen,
+          onTap: () =>
+              onSend(AppConfig.doorTopic, v.doorOpen ? 'CLOSE' : 'OPEN'),
         ),
-        const SizedBox(height: 12),
-        SoftPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.door_front_door_outlined,
-                      color: AppColors.inkSoft),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('Cửa nhà kính',
-                        style: Theme.of(context).textTheme.titleMedium),
-                  ),
-                  Text(
-                    v.doorOpen ? 'Mở ${v.door}°' : 'Đóng',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: v.doorOpen ? AppColors.sage : AppColors.inkSoft,
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Nhận diện mặt hoặc nút bên dưới. Lệnh OPEN giữ ${v.doorHoldSec} giây rồi tự đóng.',
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(color: AppColors.inkSoft),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: v.doorOpen ? null : mqtt.openDoor,
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: Text('Mở cửa'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: v.doorOpen ? mqtt.closeDoor : null,
-                      child: const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: Text('Đóng cửa'),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        device(
+          AppConfig.cmndBuzzerLiving,
+          'Còi phòng khách',
+          Icons.campaign_outlined,
+          v.buzzerLivingOn,
+          onText: 'Đang kêu',
+        ),
+        device(
+          AppConfig.cmndBuzzerBedroom,
+          'Còi phòng ngủ',
+          Icons.notifications_active_outlined,
+          v.buzzerBedroomOn,
+          onText: 'Đang kêu',
         ),
       ],
     );
   }
 }
 
-class _Tile extends StatelessWidget {
-  const _Tile({
+class _DeviceTile extends StatelessWidget {
+  const _DeviceTile({
     required this.title,
-    required this.subtitle,
+    required this.state,
     required this.icon,
     required this.active,
-    required this.accent,
     required this.onTap,
   });
 
   final String title;
-  final String subtitle;
+  final String state;
   final IconData icon;
   final bool active;
-  final Color accent;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final color = active ? AppColors.sage : AppColors.inkSoft;
     return Material(
-      color: Colors.transparent,
+      color: active ? AppColors.mistTop : AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: active ? AppColors.sage : AppColors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 240),
-          padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-          decoration: BoxDecoration(
-            color: active ? accent.withValues(alpha: 0.14) : AppColors.surface,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(
-              color: active ? accent.withValues(alpha: 0.35) : AppColors.line,
-            ),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(icon, size: 30, color: active ? accent : AppColors.inkSoft),
-              const SizedBox(height: 18),
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(color: AppColors.inkSoft),
+              SizedBox(
+                height: 36,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Icon(icon, color: color, size: 28),
+                    if (onTap == null)
+                      const Icon(
+                        Icons.auto_awesome_outlined,
+                        size: 18,
+                        color: AppColors.inkSoft,
+                      )
+                    else
+                      Icon(
+                        active
+                            ? Icons.toggle_on_rounded
+                            : Icons.toggle_off_outlined,
+                        size: 36,
+                        color: color,
+                      ),
+                  ],
+                ),
               ),
+              const SizedBox(height: 12),
+              Text(title, style: text.titleMedium),
+              Text(state, style: text.bodySmall?.copyWith(color: color)),
             ],
           ),
         ),
@@ -788,128 +630,143 @@ class _Tile extends StatelessWidget {
   }
 }
 
-class _Rules extends StatelessWidget {
-  const _Rules({
-    required this.darkLight,
-    required this.gasThreshold,
-    required this.co2Threshold,
-    required this.soilThreshold,
-    required this.doorHoldSec,
-    required this.liveGas,
-    required this.liveCo2,
-    required this.liveSoil,
-    required this.onDark,
-    required this.onGas,
-    required this.onCo2,
-    required this.onSoil,
-    required this.onHold,
-    required this.onSave,
-  });
-
-  final bool darkLight;
-  final double gasThreshold;
-  final double co2Threshold;
-  final double soilThreshold;
-  final double doorHoldSec;
-  final int liveGas;
-  final int liveCo2;
-  final int liveSoil;
-  final ValueChanged<bool> onDark;
-  final ValueChanged<double> onGas;
-  final ValueChanged<double> onCo2;
-  final ValueChanged<double> onSoil;
-  final ValueChanged<double> onHold;
-  final VoidCallback onSave;
+class RulesEditor extends StatefulWidget {
+  const RulesEditor({super.key, required this.mqtt});
+  final HomeMqtt mqtt;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Ngưỡng AUTO', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 6),
-        Text(
-          'Thang 0–1023. Đất: số càng cao càng khô — ≥ ngưỡng thì bật bơm. Chỉ gửi xuống ESP32 khi bấm Lưu.',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: AppColors.inkSoft),
-        ),
-        const SizedBox(height: 10),
-        SoftPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+  State<RulesEditor> createState() => _RulesEditorState();
+}
+
+class _RulesEditorState extends State<RulesEditor> {
+  // null nghĩa là chưa sửa, đang hiện giá trị của thiết bị.
+  bool? _light;
+  int? _gas;
+  int? _co2;
+  int? _soil;
+  int? _hold;
+
+  bool get _changed =>
+      _light != null ||
+      _gas != null ||
+      _co2 != null ||
+      _soil != null ||
+      _hold != null;
+
+  void _save() {
+    final v = widget.mqtt.vitals;
+    final sent = widget.mqtt.saveRules(
+      darkLightOn: _light ?? v.darkLightOn,
+      gasThreshold: _gas ?? v.gasThreshold,
+      co2Threshold: _co2 ?? v.co2Threshold,
+      soilThreshold: _soil ?? v.soilThreshold,
+      doorHoldSec: _hold ?? v.doorHoldSec,
+    );
+    if (sent) {
+      setState(() => _light = _gas = _co2 = _soil = _hold = null);
+    }
+    showMessage(
+      context,
+      sent
+          ? 'Đã gửi cài đặt đến thiết bị'
+          : 'Thiết bị đang mất kết nối, vui lòng thử lại.',
+    );
+  }
+
+  Widget _slider({
+    required String title,
+    required String help,
+    required int value,
+    required ValueChanged<int> onChanged,
+    int min = 0,
+    int max = AppConfig.adcMax,
+    String unit = '',
+  }) {
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
+              Expanded(child: Text(title, style: text.titleSmall)),
+              const SizedBox(width: 8),
               Text(
-                'Gas bật quạt hút khi ≥ ${gasThreshold.toStringAsFixed(0)} (đo: $liveGas)',
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              Slider(
-                min: 0,
-                max: 1023,
-                divisions: 1023,
-                value: gasThreshold.clamp(0, 1023),
-                activeColor: AppColors.sage,
-                onChanged: onGas,
-              ),
-              Text(
-                'CO2 kêu còi ngủ khi ≥ ${co2Threshold.toStringAsFixed(0)} (đo: $liveCo2)',
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              Slider(
-                min: 0,
-                max: 1023,
-                divisions: 1023,
-                value: co2Threshold.clamp(0, 1023),
-                activeColor: AppColors.amber,
-                onChanged: onCo2,
-              ),
-              Text(
-                'Đất khô bật bơm khi ≥ ${soilThreshold.toStringAsFixed(0)} (đo: $liveSoil)',
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              Slider(
-                min: 0,
-                max: 1023,
-                divisions: 1023,
-                value: soilThreshold.clamp(0, 1023),
-                activeColor: AppColors.sage,
-                onChanged: onSoil,
-              ),
-              Text(
-                'Mở cửa bằng mặt / OPEN giữ ${doorHoldSec.toStringAsFixed(0)} giây',
-                style: Theme.of(context).textTheme.bodyLarge,
-              ),
-              Slider(
-                min: 1,
-                max: 60,
-                divisions: 59,
-                value: doorHoldSec.clamp(1, 60),
-                activeColor: AppColors.sage,
-                onChanged: onHold,
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Trời tối thì bật đèn'),
-                value: darkLight,
-                activeThumbColor: AppColors.sage,
-                onChanged: onDark,
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: onSave,
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 14),
-                    child: Text('Lưu cấu hình'),
-                  ),
-                ),
+                '$value$unit',
+                style: text.titleSmall?.copyWith(color: AppColors.sage),
               ),
             ],
           ),
-        ),
-      ],
+          Text(help, style: text.bodySmall?.copyWith(color: AppColors.inkSoft)),
+          Slider(
+            min: min.toDouble(),
+            max: max.toDouble(),
+            value: value.clamp(min, max).toDouble(),
+            label: '$value',
+            onChanged: (x) => onChanged(x.round()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = widget.mqtt.vitals;
+    return SoftPanel(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(bottom: 16),
+        shape: const Border(),
+        collapsedShape: const Border(),
+        leading: const Icon(Icons.tune_rounded),
+        title: const Text('Cài đặt tự động'),
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Bật đèn khi trời tối'),
+            value: _light ?? v.darkLightOn,
+            onChanged: (x) => setState(() => _light = x),
+          ),
+          _slider(
+            title: 'Tưới khi đất khô',
+            help:
+                'Kéo sang trái để tưới sớm hơn. Cảm biến đang đo ${v.soil}, số càng lớn đất càng khô.',
+            value: _soil ?? v.soilThreshold,
+            onChanged: (x) => setState(() => _soil = x),
+          ),
+          _slider(
+            title: 'Bật quạt khi có khí gas',
+            help:
+                'Kéo sang trái để cảnh báo sớm hơn. Cảm biến đang đo ${v.gas}.',
+            value: _gas ?? v.gasThreshold,
+            onChanged: (x) => setState(() => _gas = x),
+          ),
+          _slider(
+            title: 'Báo còi khi CO₂ cao',
+            help:
+                'Kéo sang trái để cảnh báo sớm hơn. Cảm biến đang đo ${v.co2}.',
+            value: _co2 ?? v.co2Threshold,
+            onChanged: (x) => setState(() => _co2 = x),
+          ),
+          _slider(
+            title: 'Giữ cửa mở',
+            help: 'Hết thời gian này cửa tự đóng lại.',
+            value: _hold ?? v.doorHoldSec,
+            min: 1,
+            max: 60,
+            unit: ' giây',
+            onChanged: (x) => setState(() => _hold = x),
+          ),
+          const SizedBox(height: 8),
+          PrimaryButton(
+            label: 'Lưu cài đặt',
+            onPressed: _changed ? _save : null,
+          ),
+        ],
+      ),
     );
   }
 }

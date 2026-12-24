@@ -67,14 +67,11 @@ class GasAlert {
   /// FCM data-only vẫn gọi đường gas cũ.
   Future<void> handleVitals({
     required bool gasAlert,
-    required int gas,
   }) {
     return handleSafety(
       flame: false,
       gasAlert: gasAlert,
-      gas: gas,
       co2Alert: false,
-      co2: 0,
     );
   }
 
@@ -82,9 +79,7 @@ class GasAlert {
   Future<void> handleSafety({
     required bool flame,
     required bool gasAlert,
-    required int gas,
     required bool co2Alert,
-    required int co2,
   }) async {
     if (!flame && !gasAlert && !co2Alert) {
       _episodeKey = null;
@@ -101,15 +96,13 @@ class GasAlert {
     final String body;
     if (flame) {
       title = 'Cảnh báo cháy — $chip';
-      body = 'Phát hiện lửa. Cả hai còi đang kêu. Kiểm tra ngay!';
+      body = 'Phát hiện lửa trong nhà kính. Hãy kiểm tra ngay!';
     } else if (gasAlert) {
       title = 'Cảnh báo gas — $chip';
-      body =
-          'Khí gas vượt ngưỡng (mức $gas/1023). Ở AUTO, quạt hút sẽ bật.';
+      body = 'Phát hiện khí gas. Khóa nguồn gas và mở cửa cho thoáng.';
     } else {
-      title = 'Cảnh báo CO2 — $chip';
-      body =
-          'CO2 vượt ngưỡng (mức $co2/1023). Ở AUTO, còi phòng ngủ sẽ kêu.';
+      title = 'CO₂ cao — $chip';
+      body = 'Nồng độ CO₂ đang cao. Hãy mở cửa cho thoáng khí.';
     }
     try {
       await SystemSound.play(SystemSoundType.alert);

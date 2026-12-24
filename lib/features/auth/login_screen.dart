@@ -7,6 +7,13 @@ import '../home/home_screen.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
 
+String? validateEmail(String? value) {
+  final v = (value ?? '').trim();
+  if (v.isEmpty) return 'Vui lòng nhập email';
+  if (!RegExp(r'^\S+@\S+\.\S+$').hasMatch(v)) return 'Email chưa đúng';
+  return null;
+}
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -15,6 +22,7 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  final _form = GlobalKey<FormState>();
   final _email = TextEditingController();
   final _pass = TextEditingController();
   bool _obscure = true;
@@ -27,8 +35,10 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
-    final ok =
-        await context.read<AuthProvider>().login(_email.text, _pass.text);
+    if (!_form.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
+    final auth = context.read<AuthProvider>();
+    final ok = await auth.login(_email.text, _pass.text);
     if (!mounted) return;
     if (ok) {
       Navigator.of(context).pushReplacement(
@@ -39,123 +49,115 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
     } else {
-      final msg =
-          context.read<AuthProvider>().errorMessage ?? 'Đăng nhập thất bại';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      showMessage(context, auth.errorMessage ?? 'Đăng nhập chưa thành công');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final loading = context.watch<AuthProvider>().status == AuthStatus.loading;
+    final text = Theme.of(context).textTheme;
     return Scaffold(
       body: HomeAtmosphere(
         child: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
-            children: [
-              const SizedBox(height: 28),
-              Text(
-                'Nhà Kính',
-                style: Theme.of(context).textTheme.displayLarge?.copyWith(
-                      fontSize: 42,
-                      height: 1.05,
+          child: Form(
+            key: _form,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    width: 64,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      color: AppColors.sage,
+                      borderRadius: BorderRadius.circular(20),
                     ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Quạt, đèn, bơm, còi — và mở cửa nhà kính bằng khuôn mặt.',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: AppColors.inkSoft,
-                      height: 1.4,
+                    child: const Icon(
+                      Icons.eco_rounded,
+                      color: Colors.white,
+                      size: 36,
                     ),
-              ),
-              const SizedBox(height: 40),
-              SoftPanel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextField(
-                      controller: _email,
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(
-                        labelText: 'Email hoặc số điện thoại',
-                        prefixIcon: Icon(Icons.person_outline_rounded),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    TextField(
-                      controller: _pass,
-                      obscureText: _obscure,
-                      onSubmitted: (_) => loading ? null : _submit(),
-                      decoration: InputDecoration(
-                        labelText: 'Mật khẩu',
-                        prefixIcon: const Icon(Icons.lock_outline_rounded),
-                        suffixIcon: IconButton(
-                          icon: Icon(_obscure
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined),
-                          onPressed: () =>
-                              setState(() => _obscure = !_obscure),
-                        ),
-                      ),
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const ForgotPasswordScreen(),
-                          ),
-                        ),
-                        child: const Text('Quên mật khẩu?'),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    FilledButton(
-                      onPressed: loading ? null : _submit,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        child: loading
-                            ? const SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Text('Vào nhà'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
-              TextButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const RegisterScreen()),
-                ),
-                child: Text.rich(
-                  TextSpan(
-                    text: 'Chưa có tài khoản? ',
-                    style: TextStyle(color: AppColors.inkSoft),
-                    children: const [
-                      TextSpan(
-                        text: 'Tạo mới',
-                        style: TextStyle(
-                          color: AppColors.sage,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 22),
+                Text('Chào mừng bạn trở lại', style: text.headlineMedium),
+                const SizedBox(height: 6),
+                Text(
+                  'Đăng nhập để mở cửa bằng khuôn mặt và chăm sóc nhà kính của bạn.',
+                  style: text.bodyLarge?.copyWith(color: AppColors.inkSoft),
+                ),
+                const SizedBox(height: 32),
+                TextFormField(
+                  controller: _email,
+                  validator: validateEmail,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  autocorrect: false,
+                  autofillHints: const [AutofillHints.email],
+                  decoration: const InputDecoration(
+                    labelText: 'Email',
+                    prefixIcon: Icon(Icons.mail_outline_rounded),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _pass,
+                  validator: (v) =>
+                      (v ?? '').isEmpty ? 'Vui lòng nhập mật khẩu' : null,
+                  obscureText: _obscure,
+                  autofillHints: const [AutofillHints.password],
+                  onFieldSubmitted: (_) => loading ? null : _submit(),
+                  decoration: InputDecoration(
+                    labelText: 'Mật khẩu',
+                    prefixIcon: const Icon(Icons.lock_outline_rounded),
+                    suffixIcon: IconButton(
+                      tooltip: _obscure ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
+                      icon: Icon(
+                        _obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                      onPressed: () => setState(() => _obscure = !_obscure),
+                    ),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ForgotPasswordScreen(),
+                      ),
+                    ),
+                    child: const Text('Quên mật khẩu?'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                PrimaryButton(
+                  label: 'Đăng nhập',
+                  loading: loading,
+                  onPressed: _submit,
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: loading
+                        ? null
+                        : () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const RegisterScreen(),
+                            ),
+                          ),
+                    child: const Text('Tạo tài khoản mới'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

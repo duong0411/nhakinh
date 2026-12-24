@@ -64,7 +64,6 @@ class AuthApi {
   Future<UserModel> register({
     required String name,
     required String email,
-    required String phone,
     required String password,
     required String chipId,
   }) async {
@@ -74,7 +73,6 @@ class AuthApi {
       body: jsonEncode({
         'name': name.trim(),
         'email': email.trim(),
-        'phone': phone.trim(),
         'password': password,
         'chipId': chipId.trim(),
       }),
@@ -104,35 +102,5 @@ class AuthApi {
     final user = UserModel.fromJson(data['user'] as Map<String, dynamic>);
     await _saveUser(user);
     return user;
-  }
-
-  Future<void> checkPhoneExists(String phone) async {
-    final res = await http.post(
-      _u('/api/auth/check-phone-exists'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'phone': phone.trim()}),
-    );
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
-    if (res.statusCode != 200 || body['success'] != true) {
-      throw Exception(body['message'] ?? 'Số điện thoại không tồn tại');
-    }
-  }
-
-  Future<void> resetPassword({
-    required String phone,
-    required String newPassword,
-  }) async {
-    final res = await http.post(
-      _u('/api/auth/reset-password'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'phone': phone.trim(),
-        'newPassword': newPassword,
-      }),
-    );
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
-    if (res.statusCode != 200 || body['success'] != true) {
-      throw Exception(body['message'] ?? 'Đổi mật khẩu thất bại');
-    }
   }
 }

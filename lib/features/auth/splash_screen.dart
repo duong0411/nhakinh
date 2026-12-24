@@ -37,7 +37,10 @@ class _SplashScreenState extends State<SplashScreen>
       end: Offset.zero,
     ).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic));
     _anim.forward();
-    _boot();
+    // AuthProvider báo thay đổi ngay, nên phải đợi khung hình đầu dựng xong.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _boot();
+    });
   }
 
   Future<T?> _guarded<T>(
@@ -86,9 +89,8 @@ class _SplashScreenState extends State<SplashScreen>
     final auth = context.read<AuthProvider>();
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
-        pageBuilder: (_, _, _) => auth.isAuthenticated
-            ? const HomeScreen()
-            : const LoginScreen(),
+        pageBuilder: (_, _, _) =>
+            auth.isAuthenticated ? const HomeScreen() : const LoginScreen(),
         transitionsBuilder: (_, a, _, child) =>
             FadeTransition(opacity: a, child: child),
         transitionDuration: const Duration(milliseconds: 420),
@@ -115,19 +117,31 @@ class _SplashScreenState extends State<SplashScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    Container(
+                      width: 88,
+                      height: 88,
+                      decoration: BoxDecoration(
+                        color: AppColors.sage,
+                        borderRadius: BorderRadius.circular(28),
+                      ),
+                      child: const Icon(
+                        Icons.eco_rounded,
+                        color: Colors.white,
+                        size: 50,
+                      ),
+                    ),
+                    const SizedBox(height: 22),
                     Text(
                       'Nhà Kính',
-                      style: Theme.of(context).textTheme.displayLarge?.copyWith(
-                            fontSize: 44,
-                            color: AppColors.ink,
-                          ),
+                      style: Theme.of(context).textTheme.displayLarge,
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 6),
                     Text(
-                      'Nhà kính thông minh, mở cửa bằng khuôn mặt',
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                            color: AppColors.inkSoft,
-                          ),
+                      'Chăm sóc nhà kính dễ dàng mỗi ngày',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodyLarge?.copyWith(color: AppColors.inkSoft),
                     ),
                   ],
                 ),

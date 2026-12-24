@@ -14,7 +14,10 @@ class AppConfig {
     defaultValue: 'https://duynguyen.io.vn',
   );
 
-  static const String mqttWss = 'wss://mqtt.duynguyen.io.vn/mqtt';
+  static const String mqttWss = String.fromEnvironment(
+    'MQTT_WSS',
+    defaultValue: 'wss://mqtt.duynguyen.io.vn/mqtt',
+  );
 
   static const String _prefsChipId = 'chip_id';
 
@@ -82,6 +85,5 @@ class AppConfig {
   static String get teleHumi => 'tele/${chipId}_humi_living_room/status';
   static String get teleOnline => 'tele/$chipId/status';
 
-  static const int doorCooldownMs = 5000;
   static const int adcMax = 1023;
 }

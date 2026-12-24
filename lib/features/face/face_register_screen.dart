@@ -2,10 +2,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:provider/provider.dart';
 
+import '../../core/api/api_errors.dart';
 import '../../core/api/face_api.dart';
-import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/home_atmosphere.dart';
 import '../../face_ncnn/face_image.dart';
@@ -22,16 +21,17 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   final _api = FaceApi();
   final _picker = ImagePicker();
   final _nameCtrl = TextEditingController();
-  bool _syncing = false;
   List<Map<String, dynamic>> _people = [];
 
   Uint8List? _preview;
   double? _faceScore;
-  String _status = 'Chụp hoặc tải ảnh mặt nhìn thẳng';
+  String? _photoError;
+  String? _setupError;
   bool _busy = false;
   bool _ready = false;
   bool _detecting = false;
-  String? _lastPersonId;
+  String? _savedPersonId;
+  String _savedName = '';
 
   @override
   void initState() {
@@ -55,38 +55,25 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
   bool get _duplicateName => _sameNameCount(_nameCtrl.text) > 0;
 
   Future<void> _setup() async {
+    if (_setupError != null) setState(() => _setupError = null);
     try {
       await FaceNcnn.instance.ensureLoaded();
       await _reloadList();
-      if (!mounted) return;
-      setState(() {
-        _ready = true;
-        _nameCtrl.text = context.read<AuthProvider>().user?.name ?? '';
-        _status = 'Chụp hoặc tải ảnh → hệ thống tự kiểm tra mặt';
-      });
+      if (mounted) setState(() => _ready = true);
     } catch (e) {
-      setState(() => _status = 'Không khởi tạo được nhận diện');
+      if (!mounted) return;
+      setState(
+        () => _setupError = friendlyError(
+          e,
+          'Chưa sẵn sàng nhận diện khuôn mặt, vui lòng thử lại.',
+        ),
+      );
     }
   }
 
   Future<void> _reloadList() async {
     final synced = await _api.sync();
     _people = synced.people;
-  }
-
-  Future<void> _syncPeople() async {
-    if (_syncing) return;
-    setState(() => _syncing = true);
-    try {
-      await _reloadList();
-      if (!mounted) return;
-      _toast('Đã đồng bộ');
-      setState(() => _status = 'Đã đồng bộ');
-    } catch (e) {
-      if (mounted) _toast('Không đồng bộ được');
-    } finally {
-      if (mounted) setState(() => _syncing = false);
-    }
   }
 
   Future<void> _pick(ImageSource source) async {
@@ -105,7 +92,7 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       setState(() {
         _preview = bytes;
         _faceScore = null;
-        _status = 'Đang kiểm tra khuôn mặt...';
+        _photoError = null;
         _detecting = true;
       });
       await _runDetect(bytes);
@@ -113,7 +100,8 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       if (!mounted) return;
       setState(() {
         _detecting = false;
-        _status = 'Không lấy được ảnh';
+        _photoError =
+            'Không lấy được ảnh. Hãy cho phép ứng dụng dùng camera và thư viện ảnh.';
       });
     }
   }
@@ -124,15 +112,14 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
       if (!mounted) return;
       setState(() {
         _faceScore = r.score;
-        _status =
-            'Đã thấy mặt — có thể Đăng ký';
         _detecting = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _faceScore = null;
-        _status = _publicMessage(e, 'Chưa thấy khuôn mặt');
+        _photoError =
+            'Chưa thấy rõ khuôn mặt. Hãy nhìn thẳng, đủ sáng và chụp lại.';
         _detecting = false;
       });
     }
@@ -150,105 +137,54 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
     return embeddingFromPhotoBytes(bytes);
   }
 
-  String _publicMessage(Object error, String fallback) {
-    final text = '$error'
-        .replaceFirst('Bad state: ', '')
-        .replaceFirst('Exception: ', '')
-        .trim();
-    if (text.isEmpty) return fallback;
-    final lower = text.toLowerCase();
-    const blocked = [
-      'socket',
-      'timeout',
-      'failed host',
-      'connection',
-      'os error',
-      'handshake',
-      'clientexception',
-      'formatexception',
-      'null check',
-      'errno',
-    ];
-    if (blocked.any(lower.contains) || text.contains('mã ')) return fallback;
-    return text.split('\n').first;
-  }
+  bool get _canSave => !_busy && _ready && !_detecting && _faceScore != null;
 
-  void _toast(String msg) {
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(msg),
-        behavior: SnackBarBehavior.floating,
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      ),
-    );
+  void _clearPhoto() {
+    _preview = null;
+    _faceScore = null;
+    _photoError = null;
   }
 
   Future<void> _registerNew() async {
-    if (_busy || !_ready || _detecting) return;
     final name = _nameCtrl.text.trim();
-    if (name.isEmpty) {
-      _toast('Nhập tên thành viên');
-      return;
-    }
-    if (_preview == null) {
-      _toast('Chụp hoặc chọn ảnh khuôn mặt trước');
-      return;
-    }
-    if (_faceScore == null) {
-      _toast('Chưa thấy khuôn mặt trong ảnh — chọn ảnh khác');
-      return;
-    }
-
-    setState(() {
-      _busy = true;
-      _status = 'Đang lưu thành viên...';
-    });
+    if (!_canSave || name.isEmpty || _duplicateName) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _busy = true);
     try {
       final emb = await _embeddingFromPreview();
       final data = await _api.register(name: name, embedding: emb);
-      _lastPersonId = '${data['personId']}';
-      await _reloadList();
       if (!mounted) return;
-      final savedName = '${data['name']}';
-      final msg = 'Đã đăng ký $savedName';
-      setState(() => _status = msg);
-      _toast(msg);
+      setState(() {
+        _savedPersonId = '${data['personId']}';
+        _savedName = '${data['name']}';
+        _clearPhoto();
+      });
     } catch (e) {
-      final msg = _publicMessage(e, 'Chưa lưu được, thử lại');
-      setState(() => _status = msg);
-      if (mounted) _toast(msg);
+      if (mounted) {
+        showMessage(context, friendlyError(e, 'Chưa lưu được, hãy thử lại'));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _addSample() async {
-    if (_busy || !_ready || _detecting) return;
-    if (_lastPersonId == null) {
-      _toast('Đăng ký thành viên mới trước, rồi thêm ảnh mẫu');
-      return;
-    }
-    if (_preview == null || _faceScore == null) {
-      _toast('Cần ảnh có khuôn mặt hợp lệ');
-      return;
-    }
-
-    setState(() {
-      _busy = true;
-      _status = 'Đang thêm ảnh mẫu...';
-    });
+    final personId = _savedPersonId;
+    if (!_canSave || personId == null) return;
+    setState(() => _busy = true);
     try {
       final emb = await _embeddingFromPreview();
-      await _api.addSample(personId: _lastPersonId!, embedding: emb);
-      await _reloadList();
+      await _api.addSample(personId: personId, embedding: emb);
       if (!mounted) return;
-      setState(() => _status = 'Đã thêm ảnh mẫu');
-      _toast('Đã thêm ảnh mẫu');
+      setState(_clearPhoto);
+      showMessage(context, 'Đã thêm ảnh cho $_savedName');
     } catch (e) {
-      final msg = _publicMessage(e, 'Chưa thêm được ảnh mẫu, thử lại');
-      setState(() => _status = msg);
-      if (mounted) _toast(msg);
+      if (mounted) {
+        showMessage(
+          context,
+          friendlyError(e, 'Chưa thêm được ảnh, hãy thử lại'),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -261,228 +197,71 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
     super.dispose();
   }
 
-  Widget _memberRow(Map<String, dynamic> person) {
-    final name = '${person['name'] ?? ''}'.trim();
-    final duplicated = _sameNameCount(name) > 1;
-    final samples = person['sampleCount'];
-    return Row(
-      children: [
-        Icon(
-          duplicated ? Icons.warning_amber_rounded : Icons.person_rounded,
-          color: duplicated ? AppColors.amber : AppColors.sage,
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                name.isEmpty ? 'Chưa có tên' : name,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              Text(
-                duplicated
-                    ? 'Trùng tên'
-                    : '${samples ?? 0} ảnh mẫu',
-                style: TextStyle(
-                  color: duplicated ? AppColors.amber : AppColors.inkSoft,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final faceOk = _faceScore != null;
+    final text = Theme.of(context).textTheme;
+    final saved = _savedPersonId != null;
+    final canPick = !_busy && _ready && !_detecting;
 
     return Scaffold(
       body: HomeAtmosphere(
         child: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+          child: Column(
             children: [
-              Row(
-                children: [
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                  ),
-                  Expanded(
-                    child: Text(
-                      'Thêm thành viên',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SoftPanel(
-                padding: EdgeInsets.zero,
-                child: AspectRatio(
-                  aspectRatio: 3 / 4,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (_preview != null)
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(22),
-                          child: ColoredBox(
-                            color: Colors.black12,
-                            child: Image.memory(
-                              _preview!,
-                              fit: BoxFit.contain,
-                            ),
-                          ),
-                        )
-                      else
-                        Container(
-                          alignment: Alignment.center,
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.face_retouching_natural,
-                                size: 56,
-                                color: AppColors.sage.withValues(alpha: 0.55),
-                              ),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'Chưa có ảnh\nĐể cả khuôn mặt trong khung',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  color: AppColors.inkSoft,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      if (_detecting)
-                        Container(
-                          decoration: BoxDecoration(
-                            color: Colors.black38,
-                            borderRadius: BorderRadius.circular(22),
-                          ),
-                          alignment: Alignment.center,
-                          child: const CircularProgressIndicator(
-                            color: Colors.white,
-                          ),
-                        ),
-                      if (_preview != null && !_detecting)
-                        Positioned(
-                          left: 12,
-                          right: 12,
-                          bottom: 12,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: faceOk
-                                  ? AppColors.ok.withValues(alpha: 0.92)
-                                  : Colors.black.withValues(alpha: 0.65),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  faceOk
-                                      ? Icons.check_circle_rounded
-                                      : Icons.error_outline_rounded,
-                                  color: Colors.white,
-                                  size: 20,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    faceOk
-                                        ? 'Đã thấy khuôn mặt'
-                                        : 'Chưa thấy khuôn mặt',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: (_busy || !_ready || _detecting)
-                          ? null
-                          : () => _pick(ImageSource.camera),
-                      icon: const Icon(Icons.photo_camera_outlined),
-                      label: const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: Text('Chụp ảnh'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: (_busy || !_ready || _detecting)
-                          ? null
-                          : () => _pick(ImageSource.gallery),
-                      icon: const Icon(Icons.photo_library_outlined),
-                      label: const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 12),
-                        child: Text('Tải ảnh lên'),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _status,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: faceOk ? AppColors.sage : AppColors.inkSoft,
-                      height: 1.35,
-                      fontWeight: faceOk ? FontWeight.w600 : FontWeight.w400,
-                    ),
-              ),
-              const SizedBox(height: 12),
-              SoftPanel(
-                child: Column(
+              const ScreenHeader(title: 'Thêm thành viên'),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                   children: [
-                    TextField(
-                      controller: _nameCtrl,
-                      textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(
-                        labelText: 'Tên thành viên',
-                        prefixIcon: Icon(Icons.person_outline_rounded),
+                    if (_setupError != null) ...[
+                      SoftPanel(
+                        child: Column(
+                          children: [
+                            Text(_setupError!, textAlign: TextAlign.center),
+                            const SizedBox(height: 14),
+                            PrimaryButton(label: 'Thử lại', onPressed: _setup),
+                          ],
+                        ),
                       ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (saved) ...[
+                      _SavedPanel(
+                        name: _savedName,
+                        onDone: () => Navigator.pop(context),
+                      ),
+                      const SizedBox(height: 24),
+                      Text(
+                        'Thêm ảnh để nhận diện tốt hơn',
+                        style: text.titleMedium,
+                      ),
+                      Text(
+                        'Không bắt buộc. Nên chụp thêm khi đeo kính hoặc ở góc sáng khác.',
+                        style: text.bodySmall?.copyWith(
+                          color: AppColors.inkSoft,
+                        ),
+                      ),
+                    ] else ...[
+                      Text('1. Chụp khuôn mặt', style: text.titleMedium),
+                      Text(
+                        'Nhìn thẳng, đủ sáng, không đeo khẩu trang.',
+                        style: text.bodySmall?.copyWith(
+                          color: AppColors.inkSoft,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    _PhotoBox(
+                      preview: _preview,
+                      detecting: _detecting,
+                      faceOk: _faceScore != null,
                     ),
-                    if (_duplicateName) ...[
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'Tên "${_nameCtrl.text.trim()}" đã có, không thể đăng ký.',
-                          style: const TextStyle(
-                            color: AppColors.amber,
-                            fontWeight: FontWeight.w600,
-                            height: 1.35,
-                          ),
+                    if (_photoError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _photoError!,
+                        style: text.bodyMedium?.copyWith(
+                          color: AppColors.danger,
                         ),
                       ),
                     ],
@@ -490,82 +269,169 @@ class _FaceRegisterScreenState extends State<FaceRegisterScreen> {
                     Row(
                       children: [
                         Expanded(
-                          child: FilledButton(
-                            onPressed: (_busy || !_ready || !faceOk || _duplicateName)
-                                ? null
-                                : _registerNew,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              child: _busy
-                                  ? const SizedBox(
-                                      width: 20,
-                                      height: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Text('Đăng ký'),
+                          child: OutlinedButton.icon(
+                            onPressed: canPick
+                                ? () => _pick(ImageSource.camera)
+                                : null,
+                            icon: const Icon(Icons.photo_camera_outlined),
+                            label: Text(
+                              _preview == null ? 'Chụp ảnh' : 'Chụp lại',
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 12),
                         Expanded(
-                          child: OutlinedButton(
-                            onPressed: (_busy || !_ready || !faceOk)
-                                ? null
-                                : _addSample,
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 12),
-                              child: Text('Thêm ảnh mẫu'),
-                            ),
+                          child: OutlinedButton.icon(
+                            onPressed: canPick
+                                ? () => _pick(ImageSource.gallery)
+                                : null,
+                            icon: const Icon(Icons.photo_library_outlined),
+                            label: const Text('Chọn ảnh'),
                           ),
                         ),
                       ],
                     ),
+                    const SizedBox(height: 24),
+                    if (saved)
+                      PrimaryButton(
+                        label: 'Lưu thêm ảnh này',
+                        loading: _busy,
+                        onPressed: _canSave ? _addSample : null,
+                      )
+                    else ...[
+                      Text('2. Nhập tên', style: text.titleMedium),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _nameCtrl,
+                        enabled: !_busy,
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.done,
+                        decoration: InputDecoration(
+                          labelText: 'Tên thành viên',
+                          hintText: 'Ví dụ: Mẹ, Minh Anh',
+                          errorText: _duplicateName
+                              ? 'Tên này đã có, hãy chọn tên khác'
+                              : null,
+                          prefixIcon: const Icon(Icons.person_outline_rounded),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      PrimaryButton(
+                        label: 'Lưu thành viên',
+                        loading: _busy,
+                        onPressed:
+                            _canSave &&
+                                _nameCtrl.text.trim().isNotEmpty &&
+                                !_duplicateName
+                            ? _registerNew
+                            : null,
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Thành viên đã đăng ký',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: (_ready && !_syncing) ? _syncPeople : null,
-                    icon: _syncing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync_rounded),
-                    label: const Text('Đồng bộ'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SoftPanel(
-                child: _people.isEmpty
-                    ? const Text(
-                        'Chưa có thành viên',
-                        style: TextStyle(color: AppColors.inkSoft),
-                      )
-                    : Column(
-                        children: [
-                          for (var i = 0; i < _people.length; i++) ...[
-                            if (i > 0) const Divider(height: 16),
-                            _memberRow(_people[i]),
-                          ],
-                        ],
-                      ),
-              ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SavedPanel extends StatelessWidget {
+  const _SavedPanel({required this.name, required this.onDone});
+  final String name;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return SoftPanel(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        children: [
+          const Icon(Icons.check_circle_rounded, size: 60, color: AppColors.ok),
+          const SizedBox(height: 12),
+          Text(
+            'Đã thêm $name',
+            textAlign: TextAlign.center,
+            style: text.titleLarge,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Giờ $name có thể mở cửa bằng khuôn mặt.',
+            textAlign: TextAlign.center,
+            style: text.bodyMedium?.copyWith(color: AppColors.inkSoft),
+          ),
+          const SizedBox(height: 18),
+          PrimaryButton(label: 'Xong', onPressed: onDone),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoBox extends StatelessWidget {
+  const _PhotoBox({
+    required this.preview,
+    required this.detecting,
+    required this.faceOk,
+  });
+
+  final Uint8List? preview;
+  final bool detecting;
+  final bool faceOk;
+
+  @override
+  Widget build(BuildContext context) {
+    final photo = preview;
+    return SoftPanel(
+      padding: EdgeInsets.zero,
+      child: SizedBox(
+        height: 300,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (photo != null)
+              Image.memory(photo, fit: BoxFit.contain)
+            else
+              Icon(
+                Icons.face_rounded,
+                size: 110,
+                color: AppColors.sage.withValues(alpha: 0.35),
+              ),
+            if (detecting)
+              const ColoredBox(
+                color: Colors.black38,
+                child: Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                ),
+              ),
+            if (photo != null && faceOk && !detecting)
+              const Align(
+                alignment: Alignment.bottomCenter,
+                child: ColoredBox(
+                  color: AppColors.ok,
+                  child: Padding(
+                    padding: EdgeInsets.all(10),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.check_rounded, color: Colors.white),
+                        SizedBox(width: 8),
+                        Text(
+                          'Ảnh đạt yêu cầu',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

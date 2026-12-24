@@ -33,7 +33,7 @@ flutter pub get
 flutter run
 ```
 
-Đăng ký khuôn mặt trong app, rồi dùng **Mở cửa bằng mặt**. Ngưỡng khớp mặc định `0.45`.
+Đăng ký khuôn mặt trong app, rồi dùng **Mở cửa ngay** ở màn hình chính. App chờ ESP32 báo cửa đã mở rồi tự về màn hình chính. Ngưỡng khớp mặc định `0.45`.
 
 ## Xiaozhi MCP (giọng nói)
 

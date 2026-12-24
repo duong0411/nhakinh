@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../api/api_errors.dart';
 import '../api/auth_api.dart';
 import '../config.dart';
 import '../models/user_model.dart';
@@ -54,7 +55,7 @@ class AuthProvider extends ChangeNotifier {
       }
       return true;
     } catch (e) {
-      errorMessage = e.toString().replaceFirst('Exception: ', '');
+      errorMessage = friendlyError(e, 'Có lỗi xảy ra, vui lòng thử lại');
       status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
@@ -64,7 +65,6 @@ class AuthProvider extends ChangeNotifier {
   Future<bool> register(
     String name,
     String email,
-    String phone,
     String password, {
     required String chipId,
   }) async {
@@ -75,7 +75,6 @@ class AuthProvider extends ChangeNotifier {
       user = await _api.register(
         name: name,
         email: email,
-        phone: phone,
         password: password,
         chipId: chipId,
       );
@@ -87,7 +86,7 @@ class AuthProvider extends ChangeNotifier {
       }
       return true;
     } catch (e) {
-      errorMessage = e.toString().replaceFirst('Exception: ', '');
+      errorMessage = friendlyError(e, 'Có lỗi xảy ra, vui lòng thử lại');
       status = AuthStatus.unauthenticated;
       notifyListeners();
       return false;
@@ -108,29 +107,7 @@ class AuthProvider extends ChangeNotifier {
       }
       return true;
     } catch (e) {
-      errorMessage = e.toString().replaceFirst('Exception: ', '');
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> forgotPassword(String phone) async {
-    try {
-      await _api.checkPhoneExists(phone);
-      return true;
-    } catch (e) {
-      errorMessage = e.toString().replaceFirst('Exception: ', '');
-      notifyListeners();
-      return false;
-    }
-  }
-
-  Future<bool> resetPassword(String phone, String newPassword) async {
-    try {
-      await _api.resetPassword(phone: phone, newPassword: newPassword);
-      return true;
-    } catch (e) {
-      errorMessage = e.toString().replaceFirst('Exception: ', '');
+      errorMessage = friendlyError(e, 'Có lỗi xảy ra, vui lòng thử lại');
       notifyListeners();
       return false;
     }

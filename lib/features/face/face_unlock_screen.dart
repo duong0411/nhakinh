@@ -1,15 +1,16 @@
-import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_errors.dart';
 import '../../core/api/face_api.dart';
-import '../../core/config.dart';
 import '../../core/mqtt/door_mqtt.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/home_atmosphere.dart';
 import '../../face_ncnn/camera_rgba.dart';
 import '../../face_ncnn/face_image.dart';
 import '../../face_ncnn/face_ncnn_ffi.dart';
@@ -23,20 +24,24 @@ class FaceUnlockScreen extends StatefulWidget {
   State<FaceUnlockScreen> createState() => _FaceUnlockScreenState();
 }
 
+/// Các bước hiển thị trên màn hình mở cửa.
+enum UnlockStage { scanning, opening, opened, doorFailed }
+
 class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   static const _minInferGap = Duration(milliseconds: 280);
+
+  /// Đủ để người dùng thấy lời chào trước khi về màn hình chính.
+  static const _successHold = Duration(milliseconds: 1300);
 
   CameraController? _cam;
   final _api = FaceApi();
   final _mqtt = DoorMqtt();
   String _status = 'Đang chuẩn bị...';
-  String? _lastName;
-  bool _matched = false;
-  bool _syncing = false;
+  UnlockStage _stage = UnlockStage.scanning;
+  String _name = '';
   bool _emptyGallery = false;
   bool _camFailed = false;
   bool _authExpired = false;
-  DateTime _lastOpen = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastInfer = DateTime.fromMillisecondsSinceEpoch(0);
   bool _processing = false;
   bool _streaming = false;
@@ -51,6 +56,8 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
     try {
       await FaceNcnn.instance.ensureLoaded();
       final list = await _api.list();
+      // Kết nối sẵn để cửa mở nhanh; lỗi mạng sẽ được báo lúc mở cửa.
+      unawaited(_mqtt.connect().catchError((_) {}));
       if (list.isEmpty) {
         if (!mounted) return;
         setState(() {
@@ -60,10 +67,11 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
         return;
       }
       final cams = await availableCameras();
+      if (!mounted) return;
       if (cams.isEmpty) {
         setState(() {
           _camFailed = true;
-          _status = 'Không tìm thấy camera trên máy';
+          _status = 'Điện thoại này không có camera phù hợp.';
         });
         return;
       }
@@ -74,10 +82,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
 
       CameraController? ctrl;
       Object? lastErr;
-      for (final fmt in [
-        ImageFormatGroup.bgra8888,
-        ImageFormatGroup.yuv420,
-      ]) {
+      for (final fmt in [ImageFormatGroup.bgra8888, ImageFormatGroup.yuv420]) {
         final c = CameraController(
           front,
           ResolutionPreset.medium,
@@ -103,15 +108,17 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       }
       setState(() {
         _cam = ctrl;
-        _status = 'Đang nhận diện...';
+        _status = 'Đưa khuôn mặt vào khung';
       });
       await _startStream();
     } on AuthExpiredException catch (e) {
       if (!mounted) return;
+      final auth = context.read<AuthProvider>();
       await _api.clearToken();
       try {
-        await context.read<AuthProvider>().logout();
+        await auth.logout();
       } catch (_) {}
+      if (!mounted) return;
       setState(() {
         _authExpired = true;
         _camFailed = false;
@@ -124,15 +131,21 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       setState(() {
         _authExpired = expired;
         _camFailed = !expired;
-        _status = expired ? 'Cần đăng nhập lại' : 'Không mở được nhận diện';
+        _status = expired
+            ? 'Cần đăng nhập lại'
+            : friendlyError(
+                e,
+                'Hãy cho phép ứng dụng dùng camera trong phần Cài đặt của điện thoại rồi thử lại.',
+              );
       });
     }
   }
 
   Future<void> _goLogin() async {
+    final auth = context.read<AuthProvider>();
     await _api.clearToken();
     try {
-      await context.read<AuthProvider>().logout();
+      await auth.logout();
     } catch (_) {}
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
@@ -163,7 +176,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   }
 
   void _onFrame(CameraImage image) {
-    if (!mounted || _processing) return;
+    if (!mounted || _processing || _stage != UnlockStage.scanning) return;
     final now = DateTime.now();
     if (now.difference(_lastInfer) < _minInferGap) return;
     _lastInfer = now;
@@ -181,9 +194,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       if (r.emb == null) {
         if (!mounted) return;
         setState(() {
-          _status = 'Chưa thấy khuôn mặt';
-          _lastName = null;
-          _matched = false;
+          _status = 'Đưa khuôn mặt vào khung';
         });
         return;
       }
@@ -202,53 +213,67 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
 
       final accepted = id['accepted'] as Map<String, dynamic>?;
 
-      setState(() {
-        if (accepted != null) {
-          _matched = true;
-          _lastName = '${accepted['name']}';
-          _status = 'Xin chào $_lastName';
-        } else {
-          _matched = false;
-          _lastName = null;
-          _status = 'Chưa khớp';
-        }
-      });
-
-      if (accepted != null) {
-        final t = DateTime.now();
-        if (t.difference(_lastOpen).inMilliseconds >= AppConfig.doorCooldownMs) {
-          _lastOpen = t;
-          final name = '${accepted['name']}';
-          await _mqtt.openDoor(name: name);
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Đã mở cửa cho $name')),
-          );
-        }
+      if (accepted == null) {
+        setState(() => _status = 'Chưa nhận ra bạn, hãy nhìn thẳng');
+        return;
       }
+      await _openDoor('${accepted['name']}');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _status = 'Chưa nhận diện được, thử lại');
+      setState(
+        () => _status = friendlyError(e, 'Chưa nhận diện được, đang thử lại'),
+      );
     }
   }
 
-  Future<void> _syncGallery() async {
-    if (_syncing) return;
-    setState(() => _syncing = true);
+  /// Mở cửa; khi cửa báo đã mở thì tắt camera và về màn hình chính.
+  Future<void> _openDoor(String name) async {
+    setState(() {
+      _name = name;
+      _stage = UnlockStage.opening;
+    });
+    await _stopStream();
     try {
-      await _api.sync();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã đồng bộ')),
-      );
+      await _mqtt.openDoor(name: name);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Không đồng bộ được')),
-      );
-    } finally {
-      if (mounted) setState(() => _syncing = false);
+      setState(() {
+        _stage = UnlockStage.doorFailed;
+        _status = e is DoorNoResponseException
+            ? 'Cửa chưa phản hồi. Kiểm tra nguồn điện, WiFi của bộ điều khiển và mã nhà kính.'
+            : 'Không kết nối được. Kiểm tra mạng rồi thử lại.';
+      });
+      return;
     }
+    if (!mounted) return;
+    setState(() => _stage = UnlockStage.opened);
+    unawaited(HapticFeedback.mediumImpact());
+    await Future<void>.delayed(_successHold);
+    if (!mounted) return;
+    showMessage(context, 'Đã mở cửa cho $name');
+    Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  Future<void> _scanAgain() async {
+    setState(() {
+      _stage = UnlockStage.scanning;
+      _status = 'Đưa khuôn mặt vào khung';
+    });
+    await _startStream();
+  }
+
+  Future<void> _restart() async {
+    await _stopStream();
+    await _cam?.dispose();
+    if (!mounted) return;
+    setState(() {
+      _cam = null;
+      _emptyGallery = false;
+      _camFailed = false;
+      _stage = UnlockStage.scanning;
+      _status = 'Đang chuẩn bị...';
+    });
+    await _setup();
   }
 
   Future<void> _goRegister() async {
@@ -256,18 +281,7 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       context,
       MaterialPageRoute(builder: (_) => const FaceRegisterScreen()),
     );
-    if (!mounted) return;
-    await _stopStream();
-    await _cam?.dispose();
-    _cam = null;
-    setState(() {
-      _emptyGallery = false;
-      _camFailed = false;
-      _status = 'Đang chuẩn bị...';
-      _matched = false;
-      _lastName = null;
-    });
-    await _setup();
+    if (mounted) await _restart();
   }
 
   @override
@@ -290,104 +304,36 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final ready = _cam != null && _cam!.value.isInitialized;
-
-    if (_emptyGallery || _camFailed || _authExpired) {
-      return Scaffold(
-        backgroundColor: AppColors.ink,
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    IconButton(
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.arrow_back_rounded,
-                          color: Colors.white),
-                    ),
-                    Expanded(
-                      child: Text(
-                        'Mở cửa',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.copyWith(color: Colors.white),
-                      ),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                Icon(
-                  _authExpired
-                      ? Icons.lock_clock_outlined
-                      : _emptyGallery
-                          ? Icons.person_off_outlined
-                          : Icons.videocam_off_outlined,
-                  size: 64,
-                  color: Colors.white54,
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  _authExpired
-                      ? 'Phiên đăng nhập hết hạn'
-                      : _emptyGallery
-                          ? 'Chưa có thành viên'
-                          : 'Không mở được camera',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 22,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  _authExpired
-                      ? 'Hãy đăng nhập lại để tiếp tục nhận diện.'
-                      : _emptyGallery
-                          ? 'Thêm khuôn mặt trước, rồi quay lại để mở cửa.'
-                          : _status,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    height: 1.4,
-                    fontSize: 15,
-                  ),
-                ),
-                const SizedBox(height: 28),
-                if (_authExpired)
-                  FilledButton.icon(
-                    onPressed: _goLogin,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.sage,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                    icon: const Icon(Icons.login_rounded),
-                    label: const Text('Đăng nhập lại'),
-                  ),
-                if (_emptyGallery)
-                  FilledButton.icon(
-                    onPressed: _goRegister,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.sage,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                    icon: const Icon(Icons.person_add_alt_1_rounded),
-                    label: const Text('Thêm thành viên'),
-                  ),
-                const Spacer(flex: 2),
-              ],
-            ),
-          ),
-        ),
+    if (_authExpired) {
+      return _NoticeScreen(
+        icon: Icons.lock_clock_outlined,
+        title: 'Phiên đăng nhập đã hết hạn',
+        message: 'Hãy đăng nhập lại để tiếp tục mở cửa.',
+        action: 'Đăng nhập lại',
+        onAction: _goLogin,
+      );
+    }
+    if (_emptyGallery) {
+      return _NoticeScreen(
+        icon: Icons.person_add_alt_1_rounded,
+        title: 'Chưa có khuôn mặt nào',
+        message: 'Thêm khuôn mặt của bạn trước, sau đó quay lại để mở cửa.',
+        action: 'Thêm thành viên',
+        onAction: _goRegister,
+      );
+    }
+    if (_camFailed) {
+      return _NoticeScreen(
+        icon: Icons.videocam_off_outlined,
+        title: 'Chưa thể nhận diện',
+        message: _status,
+        action: 'Thử lại',
+        onAction: _restart,
       );
     }
 
+    final cam = _cam;
+    final ready = cam != null && cam.value.isInitialized;
     return Scaffold(
       backgroundColor: AppColors.ink,
       body: Stack(
@@ -397,86 +343,19 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
             FittedBox(
               fit: BoxFit.cover,
               child: SizedBox(
-                width: _cam!.value.previewSize?.height ?? 720,
-                height: _cam!.value.previewSize?.width ?? 1280,
-                child: CameraPreview(_cam!),
+                width: cam.value.previewSize?.height ?? 720,
+                height: cam.value.previewSize?.width ?? 1280,
+                child: CameraPreview(cam),
               ),
             )
           else
-            const Center(
-              child: CircularProgressIndicator(color: Colors.white54),
-            ),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 16, 0),
-              child: Row(
-                children: [
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.arrow_back_rounded,
-                        color: Colors.white),
-                  ),
-                  Expanded(
-                    child: Text(
-                      'Mở cửa',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            color: Colors.white,
-                          ),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: _syncing ? null : _syncGallery,
-                    icon: _syncing
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Icon(Icons.sync_rounded, color: Colors.white),
-                    tooltip: 'Đồng bộ',
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (ready)
-            IgnorePointer(
-              child: CustomPaint(
-                painter: _FaceFramePainter(matched: _matched),
-                child: const SizedBox.expand(),
-              ),
-            ),
-          Positioned(
-            left: 20,
-            right: 20,
-            bottom: 28,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 280),
-              padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-              decoration: BoxDecoration(
-                color: _matched
-                    ? AppColors.ok.withValues(alpha: 0.92)
-                    : Colors.black.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _status,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            const Center(child: CircularProgressIndicator(color: Colors.white)),
+          UnlockOverlay(
+            stage: _stage,
+            status: _status,
+            name: _name,
+            showFrame: ready,
+            onRetry: _scanAgain,
           ),
         ],
       ),
@@ -484,34 +363,203 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   }
 }
 
+/// Lớp hướng dẫn phủ trên hình camera.
+class UnlockOverlay extends StatelessWidget {
+  const UnlockOverlay({
+    super.key,
+    required this.stage,
+    required this.status,
+    required this.name,
+    required this.onRetry,
+    this.showFrame = true,
+  });
+
+  final UnlockStage stage;
+  final String status;
+  final String name;
+  final VoidCallback onRetry;
+  final bool showFrame;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    if (stage == UnlockStage.opened) {
+      return ColoredBox(
+        color: AppColors.sage,
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.check_circle_rounded,
+                    size: 112,
+                    color: Colors.white,
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Cửa đã mở',
+                    style: text.headlineMedium?.copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Xin chào $name',
+                    textAlign: TextAlign.center,
+                    style: text.titleMedium?.copyWith(color: Colors.white),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final message = stage == UnlockStage.opening
+        ? 'Xin chào $name, đang mở cửa...'
+        : status;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (showFrame)
+          IgnorePointer(
+            child: CustomPaint(
+              painter: _FaceFramePainter(matched: stage == UnlockStage.opening),
+            ),
+          ),
+        SafeArea(
+          child: Column(
+            children: [
+              const ScreenHeader(title: 'Mở cửa', color: Colors.white),
+              const Spacer(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                child: Semantics(
+                  liveRegion: true,
+                  child: SoftPanel(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      children: [
+                        if (stage == UnlockStage.opening) ...[
+                          const LinearProgressIndicator(
+                            backgroundColor: AppColors.mistTop,
+                          ),
+                          const SizedBox(height: 14),
+                        ],
+                        SizedBox(
+                          width: double.infinity,
+                          child: Text(
+                            message,
+                            textAlign: TextAlign.center,
+                            style: text.titleMedium,
+                          ),
+                        ),
+                        if (stage == UnlockStage.doorFailed) ...[
+                          const SizedBox(height: 16),
+                          PrimaryButton(label: 'Thử lại', onPressed: onRetry),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _NoticeScreen extends StatelessWidget {
+  const _NoticeScreen({
+    required this.icon,
+    required this.title,
+    required this.message,
+    required this.action,
+    required this.onAction,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+  final String action;
+  final VoidCallback onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Scaffold(
+      body: HomeAtmosphere(
+        child: SafeArea(
+          child: Column(
+            children: [
+              const ScreenHeader(title: 'Mở cửa'),
+              Expanded(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      children: [
+                        Icon(icon, size: 72, color: AppColors.sage),
+                        const SizedBox(height: 20),
+                        Text(
+                          title,
+                          textAlign: TextAlign.center,
+                          style: text.titleLarge,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          message,
+                          textAlign: TextAlign.center,
+                          style: text.bodyLarge?.copyWith(
+                            color: AppColors.inkSoft,
+                          ),
+                        ),
+                        const SizedBox(height: 28),
+                        PrimaryButton(label: action, onPressed: onAction),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Khung bầu dục, làm tối phần ngoài để người dùng biết đặt mặt ở đâu.
 class _FaceFramePainter extends CustomPainter {
   _FaceFramePainter({required this.matched});
   final bool matched;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final color = matched ? AppColors.ok : Colors.white.withValues(alpha: 0.7);
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 3
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final w = size.width * 0.62;
-    final h = size.height * 0.38;
-    final left = (size.width - w) / 2;
-    final top = size.height * 0.22;
-    final len = 28.0;
-
-    void corner(double x, double y, double dx, double dy) {
-      canvas.drawLine(Offset(x, y), Offset(x + dx, y), paint);
-      canvas.drawLine(Offset(x, y), Offset(x, y + dy), paint);
-    }
-
-    corner(left, top, len, len);
-    corner(left + w, top, -len, len);
-    corner(left, top + h, len, -len);
-    corner(left + w, top + h, -len, -len);
+    final w = size.width * 0.7;
+    final oval = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height * 0.42),
+      width: w,
+      height: (w * 1.32).clamp(0, size.height * 0.52),
+    );
+    canvas.drawPath(
+      Path()
+        ..fillType = PathFillType.evenOdd
+        ..addRect(Offset.zero & size)
+        ..addOval(oval),
+      Paint()..color = Colors.black.withValues(alpha: 0.5),
+    );
+    canvas.drawOval(
+      oval,
+      Paint()
+        ..color = matched ? const Color(0xFF5BE3A3) : Colors.white
+        ..strokeWidth = matched ? 6 : 3
+        ..style = PaintingStyle.stroke,
+    );
   }
 
   @override
