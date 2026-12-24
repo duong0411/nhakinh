@@ -119,7 +119,27 @@ void main() {
         ),
       ),
     ),
-    'control_screen': () => const SmartControlScreen(),
+    'control_screen': () => SmartControlScreen(mqtt: _mqtt()),
+    for (final (name, extra) in [
+      ('ok', <String, dynamic>{}),
+      ('gas', <String, dynamic>{'gasAlert': 1}),
+      ('offline', null),
+    ])
+      'home_card_$name': () => Scaffold(
+        body: HomeAtmosphere(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              GreenhouseCard(
+                vitals: extra == null ? null : _mqtt(extra: extra).vitals,
+                connecting: false,
+                serverReached: true,
+                onTap: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
     'control_offline': () => Scaffold(
       body: HomeAtmosphere(
         child: ListView(
@@ -144,7 +164,8 @@ void main() {
               ? 'Cửa chưa phản hồi. Kiểm tra nguồn điện, WiFi của bộ điều khiển và mã nhà kính.'
               : 'Đưa khuôn mặt vào khung',
           name: 'Minh Anh',
-          onRetry: () {},
+          onOpenAgain: () {},
+          onScanAgain: () {},
         ),
       ),
   };
@@ -176,6 +197,11 @@ void main() {
             ),
           );
         }
+        if (e.key == 'home') {
+          await t.pump(const Duration(seconds: 13));
+          expect(find.text('Chưa có mạng'), findsOneWidget);
+          expect(t.takeException(), isNull);
+        }
         // Để thời gian chờ kết nối (12 giây) kết thúc trước khi đóng test.
         if (e.key == 'control_screen') {
           await t.pump(const Duration(seconds: 13));
@@ -199,6 +225,39 @@ void main() {
     expect(isDoorOpenReport('{"value":0}'), isFalse);
     expect(isDoorOpenReport('offline'), isFalse);
     expect(isDoorOpenReport('[]'), isFalse);
+  });
+
+  testWidgets('cửa lỗi vẫn báo đã nhận ra khuôn mặt', (t) async {
+    var again = 0;
+    await t.pumpWidget(
+      _app(
+        Scaffold(
+          body: UnlockOverlay(
+            stage: UnlockStage.doorFailed,
+            status: 'Cửa chưa phản hồi.',
+            name: 'adam',
+            onOpenAgain: () => again++,
+            onScanAgain: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Đã nhận ra adam'), findsOneWidget);
+    await t.tap(find.text('Mở cửa lại'));
+    expect(again, 1);
+  });
+
+  test('chờ lâu thì hướng dẫn cụ thể hơn', () {
+    const late = Duration(seconds: 8);
+    final first = scanHint(ScanIssue.noFace, Duration.zero);
+    expect(scanHint(ScanIssue.badFrame, Duration.zero), first);
+    expect(scanHint(ScanIssue.noFace, late), contains('Chưa thấy khuôn mặt'));
+    expect(scanHint(ScanIssue.badFrame, late), contains('camera'));
+  });
+
+  test('phiên bản gửi lên server khớp pubspec', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(pubspec, contains('version: ${AppConfig.appVersion}+'));
   });
 
   test('mã nhà không chứa ký tự đặc biệt của MQTT', () {

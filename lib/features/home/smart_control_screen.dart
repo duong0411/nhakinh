@@ -8,14 +8,17 @@ import '../../core/widgets/home_atmosphere.dart';
 import '../../core/widgets/house_code_sheet.dart';
 
 class SmartControlScreen extends StatefulWidget {
-  const SmartControlScreen({super.key});
+  const SmartControlScreen({super.key, required this.mqtt});
+
+  /// Kết nối dùng chung, do màn hình chính tạo và đóng.
+  final HomeMqtt mqtt;
 
   @override
   State<SmartControlScreen> createState() => _SmartControlScreenState();
 }
 
 class _SmartControlScreenState extends State<SmartControlScreen> {
-  final _mqtt = HomeMqtt();
+  HomeMqtt get _mqtt => widget.mqtt;
   bool _connecting = false;
   GreenhouseAlert? _shownAlert;
 
@@ -24,7 +27,11 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
     super.initState();
     GasAlert.instance.requestPermission();
     _mqtt.addListener(_onData);
-    _boot();
+    if (!_mqtt.linked) {
+      _boot();
+    } else if (!_mqtt.vitals.rulesLoaded) {
+      _mqtt.requestRules();
+    }
   }
 
   Future<void> _boot() async {
@@ -73,7 +80,6 @@ class _SmartControlScreenState extends State<SmartControlScreen> {
   @override
   void dispose() {
     _mqtt.removeListener(_onData);
-    _mqtt.dispose();
     super.dispose();
   }
 
@@ -346,53 +352,114 @@ class VitalsPanel extends StatelessWidget {
         : v.airReady
         ? good
         : 'Đang khởi động';
-    return _PairGrid(
+    final danger = v.gasAlert || v.co2Alert || v.flame;
+    return Column(
       children: [
-        _Metric(
-          icon: Icons.thermostat_rounded,
-          label: 'Nhiệt độ',
-          value: v.hasClimate ? '${v.temp.toStringAsFixed(1)}°C' : none,
+        _PairGrid(
+          children: [
+            _Metric(
+              icon: Icons.thermostat_rounded,
+              label: 'Nhiệt độ',
+              value: v.hasClimate ? '${v.temp.toStringAsFixed(1)}°C' : none,
+            ),
+            _Metric(
+              icon: Icons.water_drop_outlined,
+              label: 'Độ ẩm không khí',
+              value: v.hasClimate ? '${v.humi.toStringAsFixed(0)}%' : none,
+            ),
+            _Metric(
+              icon: Icons.grass_rounded,
+              label: 'Đất trồng',
+              value: v.soilDry ? 'Đang khô' : 'Đủ ẩm',
+              warn: v.soilDry,
+            ),
+            _Metric(
+              icon: Icons.wb_sunny_outlined,
+              label: 'Ánh sáng',
+              value: v.dark ? 'Trời tối' : 'Đủ sáng',
+            ),
+          ],
         ),
-        _Metric(
-          icon: Icons.water_drop_outlined,
-          label: 'Độ ẩm không khí',
-          value: v.hasClimate ? '${v.humi.toStringAsFixed(0)}%' : none,
-        ),
-        _Metric(
-          icon: Icons.grass_rounded,
-          label: 'Đất trồng',
-          value: v.soilDry ? 'Đang khô' : 'Đủ ẩm',
-          warn: v.soilDry,
-        ),
-        _Metric(
-          icon: Icons.wb_sunny_outlined,
-          label: 'Ánh sáng',
-          value: v.dark ? 'Trời tối' : 'Đủ sáng',
-        ),
-        _Metric(
-          icon: Icons.shield_outlined,
-          label: 'Khí gas',
-          value: air(v.gasAlert, 'Nguy hiểm', 'An toàn'),
-          warn: v.gasAlert,
-        ),
-        _Metric(
-          icon: Icons.cloud_outlined,
-          label: 'Khí CO₂',
-          value: air(v.co2Alert, 'Đang cao', 'Bình thường'),
-          warn: v.co2Alert,
-        ),
-        _Metric(
-          icon: Icons.local_fire_department_outlined,
-          label: 'Báo cháy',
-          value: v.flame ? 'Có lửa' : 'An toàn',
-          warn: v.flame,
-        ),
-        _Metric(
-          icon: Icons.door_front_door_outlined,
-          label: 'Cửa',
-          value: v.doorOpen ? 'Đang mở' : 'Đã đóng',
+        const SizedBox(height: 12),
+        SoftPanel(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            children: [
+              _SafetyRow(
+                icon: danger ? Icons.gpp_maybe_outlined : Icons.shield_outlined,
+                label: 'An toàn',
+                value: danger
+                    ? 'Cần kiểm tra ngay'
+                    : v.airReady
+                    ? 'Mọi thứ ổn'
+                    : 'Đang khởi động',
+                warn: danger,
+                title: true,
+              ),
+              const Divider(height: 20),
+              _SafetyRow(
+                icon: Icons.local_fire_department_outlined,
+                label: 'Lửa',
+                value: v.flame ? 'Có lửa' : 'Không có',
+                warn: v.flame,
+              ),
+              _SafetyRow(
+                icon: Icons.warning_amber_rounded,
+                label: 'Khí gas',
+                value: air(v.gasAlert, 'Nguy hiểm', 'An toàn'),
+                warn: v.gasAlert,
+              ),
+              _SafetyRow(
+                icon: Icons.cloud_outlined,
+                label: 'Khí CO₂',
+                value: air(v.co2Alert, 'Đang cao', 'Bình thường'),
+                warn: v.co2Alert,
+              ),
+            ],
+          ),
         ),
       ],
+    );
+  }
+}
+
+class _SafetyRow extends StatelessWidget {
+  const _SafetyRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.warn,
+    this.title = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final bool warn;
+  final bool title;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final style = title ? text.titleMedium : text.bodyMedium;
+    final color = warn ? AppColors.danger : AppColors.ok;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 22, color: warn ? AppColors.danger : AppColors.sage),
+          const SizedBox(width: 12),
+          Expanded(child: Text(label, style: style)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: style?.copyWith(color: color, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -546,14 +613,14 @@ class DevicePanel extends StatelessWidget {
         ),
         device(
           AppConfig.cmndBuzzerLiving,
-          'Còi phòng khách',
+          'Còi báo 1',
           Icons.campaign_outlined,
           v.buzzerLivingOn,
           onText: 'Đang kêu',
         ),
         device(
           AppConfig.cmndBuzzerBedroom,
-          'Còi phòng ngủ',
+          'Còi báo 2',
           Icons.notifications_active_outlined,
           v.buzzerBedroomOn,
           onText: 'Đang kêu',

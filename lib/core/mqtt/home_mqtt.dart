@@ -61,8 +61,11 @@ class HomeMqtt extends ChangeNotifier {
   bool get connected =>
       _client?.connectionStatus?.state == MqttConnectionState.connected;
 
+  /// Đang nối máy chủ với đúng mã nhà kính hiện tại.
+  bool get linked => connected && _chip == AppConfig.chipId;
+
   /// Thiết bị đang thật sự gửi số liệu, không chỉ là vào được máy chủ.
-  bool get ready => connected && vitals.fresh && _chip == AppConfig.chipId;
+  bool get ready => linked && vitals.fresh;
 
   Future<void> connect() async {
     disconnect();
@@ -242,7 +245,7 @@ class HomeMqtt extends ChangeNotifier {
   }
 
   void requestRules() {
-    if (connected && _chip == AppConfig.chipId) {
+    if (linked) {
       _publish(AppConfig.cmndRulesGet, 'GET');
     }
   }

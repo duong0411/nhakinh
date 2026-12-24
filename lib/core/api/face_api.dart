@@ -39,6 +39,7 @@ class FaceApi {
     return {
       'Content-Type': 'application/json',
       'Authorization': 'Bearer $t',
+      'X-App': 'nhakinh/${AppConfig.appVersion}',
     };
   }
 

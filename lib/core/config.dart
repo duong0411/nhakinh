@@ -3,6 +3,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'push/fcm_service.dart';
 
 class AppConfig {
+  /// Gửi kèm yêu cầu để log server biết app nào gọi. Khớp version trong pubspec.
+  static const String appVersion = '1.0.10';
+
   /// Auth API (Cloudflare) — đăng ký / đăng nhập / quên mật khẩu
   static const String apiBase = String.fromEnvironment(
     'API_BASE',

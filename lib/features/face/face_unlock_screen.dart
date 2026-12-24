@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/api/api_errors.dart';
 import '../../core/api/face_api.dart';
+import '../../core/config.dart';
 import '../../core/mqtt/door_mqtt.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
@@ -27,6 +28,19 @@ class FaceUnlockScreen extends StatefulWidget {
 /// Các bước hiển thị trên màn hình mở cửa.
 enum UnlockStage { scanning, opening, opened, doorFailed }
 
+enum ScanIssue { noFace, badFrame }
+
+/// Chờ càng lâu thì lời hướng dẫn càng cụ thể.
+String scanHint(ScanIssue issue, Duration waited) {
+  if (waited < const Duration(seconds: 6)) return 'Đưa khuôn mặt vào khung';
+  return switch (issue) {
+    ScanIssue.noFace =>
+      'Chưa thấy khuôn mặt. Giữ máy ngang tầm mắt, cách khoảng 40 cm và đủ sáng.',
+    ScanIssue.badFrame =>
+      'Chưa đọc được hình từ camera. Hãy quay lại rồi mở màn hình này lần nữa.',
+  };
+}
+
 class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   static const _minInferGap = Duration(milliseconds: 280);
 
@@ -45,6 +59,10 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   DateTime _lastInfer = DateTime.fromMillisecondsSinceEpoch(0);
   bool _processing = false;
   bool _streaming = false;
+
+  /// Lần cuối có tiến triển, để đổi sang lời hướng dẫn cụ thể khi chờ lâu.
+  DateTime _progressAt = DateTime.now();
+  int _misses = 0;
 
   @override
   void initState() {
@@ -108,8 +126,10 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       }
       setState(() {
         _cam = ctrl;
-        _status = 'Đưa khuôn mặt vào khung';
+        _status = scanHint(ScanIssue.noFace, Duration.zero);
       });
+      _progressAt = DateTime.now();
+      _misses = 0;
       await _startStream();
     } on AuthExpiredException catch (e) {
       if (!mounted) return;
@@ -188,15 +208,15 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   Future<void> _processFrame(CameraImage image) async {
     try {
       final frame = cameraImageToRgba(image, maxSide: 640);
-      if (frame == null) return;
+      if (frame == null) return _hint(ScanIssue.badFrame);
 
       final r = FaceNcnn.instance.infer(frame.bytes, frame.width, frame.height);
       if (r.emb == null) {
-        if (!mounted) return;
-        setState(() {
-          _status = 'Đưa khuôn mặt vào khung';
-        });
-        return;
+        // Số âm là bộ nhận diện báo lỗi, không phải do chưa thấy mặt.
+        return _hint(r.count < 0 ? ScanIssue.badFrame : ScanIssue.noFace);
+      }
+      if (mounted) {
+        setState(() => _status = 'Đã thấy khuôn mặt, đang nhận diện...');
       }
 
       Uint8List? facePng;
@@ -214,7 +234,13 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       final accepted = id['accepted'] as Map<String, dynamic>?;
 
       if (accepted == null) {
-        setState(() => _status = 'Chưa nhận ra bạn, hãy nhìn thẳng');
+        _progressAt = DateTime.now();
+        setState(() {
+          _misses++;
+          _status = _misses < 4
+              ? 'Chưa nhận ra bạn, hãy nhìn thẳng vào camera'
+              : 'Vẫn chưa nhận ra bạn. Hãy ra chỗ sáng hơn, bỏ khẩu trang hoặc kính râm.';
+        });
         return;
       }
       await _openDoor('${accepted['name']}');
@@ -224,6 +250,12 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
         () => _status = friendlyError(e, 'Chưa nhận diện được, đang thử lại'),
       );
     }
+  }
+
+  void _hint(ScanIssue issue) {
+    if (!mounted) return;
+    final waited = DateTime.now().difference(_progressAt);
+    setState(() => _status = scanHint(issue, waited));
   }
 
   /// Mở cửa; khi cửa báo đã mở thì tắt camera và về màn hình chính.
@@ -240,8 +272,8 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
       setState(() {
         _stage = UnlockStage.doorFailed;
         _status = e is DoorNoResponseException
-            ? 'Cửa chưa phản hồi. Kiểm tra nguồn điện, WiFi của bộ điều khiển và mã nhà kính.'
-            : 'Không kết nối được. Kiểm tra mạng rồi thử lại.';
+            ? 'Cửa chưa phản hồi. Kiểm tra bộ điều khiển đã có điện, có WiFi và mã nhà kính "${AppConfig.chipId}" là đúng.'
+            : 'Điện thoại chưa kết nối được. Kiểm tra mạng rồi thử lại.';
       });
       return;
     }
@@ -257,7 +289,9 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
   Future<void> _scanAgain() async {
     setState(() {
       _stage = UnlockStage.scanning;
-      _status = 'Đưa khuôn mặt vào khung';
+      _status = scanHint(ScanIssue.noFace, Duration.zero);
+      _progressAt = DateTime.now();
+      _misses = 0;
     });
     await _startStream();
   }
@@ -355,7 +389,8 @@ class _FaceUnlockScreenState extends State<FaceUnlockScreen> {
             status: _status,
             name: _name,
             showFrame: ready,
-            onRetry: _scanAgain,
+            onOpenAgain: () => _openDoor(_name),
+            onScanAgain: _scanAgain,
           ),
         ],
       ),
@@ -370,14 +405,16 @@ class UnlockOverlay extends StatelessWidget {
     required this.stage,
     required this.status,
     required this.name,
-    required this.onRetry,
+    required this.onOpenAgain,
+    required this.onScanAgain,
     this.showFrame = true,
   });
 
   final UnlockStage stage;
   final String status;
   final String name;
-  final VoidCallback onRetry;
+  final VoidCallback onOpenAgain;
+  final VoidCallback onScanAgain;
   final bool showFrame;
 
   @override
@@ -417,17 +454,16 @@ class UnlockOverlay extends StatelessWidget {
       );
     }
 
-    final message = stage == UnlockStage.opening
-        ? 'Xin chào $name, đang mở cửa...'
-        : status;
+    // Vẫn báo đã nhận ra khi cửa lỗi, để người dùng không tưởng khuôn mặt bị sai.
+    final known =
+        stage == UnlockStage.opening || stage == UnlockStage.doorFailed;
+    final message = stage == UnlockStage.opening ? 'Đang mở cửa...' : status;
     return Stack(
       fit: StackFit.expand,
       children: [
         if (showFrame)
           IgnorePointer(
-            child: CustomPaint(
-              painter: _FaceFramePainter(matched: stage == UnlockStage.opening),
-            ),
+            child: CustomPaint(painter: _FaceFramePainter(matched: known)),
           ),
         SafeArea(
           child: Column(
@@ -442,6 +478,27 @@ class UnlockOverlay extends StatelessWidget {
                     padding: const EdgeInsets.all(20),
                     child: Column(
                       children: [
+                        if (known) ...[
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.check_circle_rounded,
+                                color: AppColors.ok,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'Đã nhận ra $name',
+                                  style: text.titleLarge?.copyWith(
+                                    color: AppColors.ok,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         if (stage == UnlockStage.opening) ...[
                           const LinearProgressIndicator(
                             backgroundColor: AppColors.mistTop,
@@ -453,12 +510,20 @@ class UnlockOverlay extends StatelessWidget {
                           child: Text(
                             message,
                             textAlign: TextAlign.center,
-                            style: text.titleMedium,
+                            style: known ? text.bodyLarge : text.titleMedium,
                           ),
                         ),
                         if (stage == UnlockStage.doorFailed) ...[
                           const SizedBox(height: 16),
-                          PrimaryButton(label: 'Thử lại', onPressed: onRetry),
+                          PrimaryButton(
+                            label: 'Mở cửa lại',
+                            onPressed: onOpenAgain,
+                          ),
+                          const SizedBox(height: 4),
+                          TextButton(
+                            onPressed: onScanAgain,
+                            child: const Text('Quét khuôn mặt khác'),
+                          ),
                         ],
                       ],
                     ),
