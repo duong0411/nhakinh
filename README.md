@@ -33,6 +33,13 @@ flutter pub get
 flutter run
 ```
 
+Model AI không nằm trong git. Máy mới clone (hoặc mất file sau khi đổi nhánh) lấy lại bằng Git Bash:
+
+```bash
+git fetch origin 3a3e079668d716cd30770e9291a0222ffd6683af
+git restore --source=3a3e079668d716cd30770e9291a0222ffd6683af -- assets/models
+```
+
 Đăng ký khuôn mặt trong app, rồi dùng **Mở cửa ngay** ở màn hình chính. App chờ ESP32 báo cửa đã mở rồi tự về màn hình chính. Ngưỡng khớp mặc định `0.45`.
 
 ## Xiaozhi MCP (giọng nói)

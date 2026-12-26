@@ -9,11 +9,22 @@ on:
 permissions:
   contents: write
 
+# Model AI không nằm trong git nữa: lấy lại từ commit cũ còn giữ chúng.
+env:
+  MODELS_COMMIT: 3a3e079668d716cd30770e9291a0222ffd6683af
+
 jobs:
   android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch face models
+        run: |
+          git fetch --depth=1 origin "$MODELS_COMMIT"
+          for f in face_detect.param face_detect.bin sface_ir50_e256.param sface_ir50_e256.bin; do
+            git checkout "$MODELS_COMMIT" -- "assets/models/$f"
+          done
+          ls -l assets/models
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -81,6 +92,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch face models
+        run: |
+          git fetch --depth=1 origin "$MODELS_COMMIT"
+          for f in face_detect.param face_detect.bin sface_ir50_e256.param sface_ir50_e256.bin; do
+            git checkout "$MODELS_COMMIT" -- "assets/models/$f"
+          done
+          ls -l assets/models
       - uses: subosito/flutter-action@v2
         with:
           # Pin khớp job Android — tránh Flutter stable mới gãy iOS build

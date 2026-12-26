@@ -47,13 +47,14 @@ app.*.map.json
 # Widget Preview related
 .widget_preview/
 
-# NCNN tooling / source ONNX (giu param+bin trong assets/models)
+# NCNN tooling + model AI: khong commit (CI lay lai tu MODELS_COMMIT trong build.yml)
 tools/ncnn_extract/
 tools/ncnn_bin/
 tools/*.zip
-assets/models/*.onnx
-assets/models/*.tflite
-assets/models/*.sim.onnx
+*.onnx
+*.tflite
+assets/models/*.bin
+assets/models/*.param
 
 *.apk
 *.ipa
